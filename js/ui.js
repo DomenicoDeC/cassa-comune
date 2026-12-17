@@ -25,16 +25,25 @@ import { renderCategoryChart } from './charts.js';
 import { saveTripToFirebase, loadTripFromFirebase, listenToTrip, stopListening, getInviteLink, generateQRCodeUrl, getTripIdFromUrl } from './sync.js';
 
 // --- SYNC STATE ---
+const SYNC_TRIP_KEY = 'cassa_comune_sync_trip';
 let _syncActive = false;   // il viaggio corrente è connesso a Firebase
 let _pushInProgress = false; // stiamo mandando dati → ignora il listener
+let _pendingPush = false;
 
 /** Invia i dati del viaggio attuale a Firebase (se sincronizzato) */
 export async function syncCurrentTrip() {
-    if (!_syncActive || !state.trip.id || _pushInProgress) return;
+    if (!_syncActive || !state.trip.id) return;
+    if (_pushInProgress) {
+        _pendingPush = true;
+        return;
+    }
     _pushInProgress = true;
     try {
-        await saveTripToFirebase(state.trip);
-        updateSyncIndicator(true);
+        do {
+            _pendingPush = false;
+            await saveTripToFirebase(state.trip);
+            updateSyncIndicator(true);
+        } while (_pendingPush);
     } catch(e) {
         console.warn('Sync Firebase fallita:', e);
         updateSyncIndicator(false);
@@ -54,6 +63,7 @@ function updateSyncIndicator(online) {
 /** Avvia il listener in tempo reale per un viaggio Firebase */
 function startRealtimeSync(tripId) {
     _syncActive = true;
+    localStorage.setItem(SYNC_TRIP_KEY, tripId);
     updateSyncIndicator(true);
     listenToTrip(tripId, (remoteTrip) => {
         if (_pushInProgress) return; // stiamo inviando noi → ignora
@@ -65,6 +75,13 @@ function startRealtimeSync(tripId) {
         refreshAllViews();
         showToast('🔄 Aggiornamento ricevuto', 'info');
     });
+}
+
+/** Ripristina il listener in tempo reale al riavvio se il viaggio era condiviso */
+export function resumeRealtimeSyncIfNeeded() {
+    if (!_syncActive && state.trip.id && localStorage.getItem(SYNC_TRIP_KEY) === state.trip.id) {
+        startRealtimeSync(state.trip.id);
+    }
 }
 
 // --- CURRENCY UTILS ---
@@ -415,6 +432,7 @@ function createTransactionDOMRow(tx, isMini = false) {
             if (confirm(`Sei sicuro di voler eliminare la transazione "${tx.description}"?`)) {
                 deleteTransaction(tx.id);
                 saveTripToStorage();
+                syncCurrentTrip();
                 showToast("Transazione eliminata", "info");
                 refreshAllViews();
             }
@@ -534,6 +552,7 @@ function renderParticipantsView() {
             if (newName && newName.trim() !== '') {
                 p.name = newName.trim();
                 saveTripToStorage();
+                syncCurrentTrip();
                 showToast("Partecipante rinominato", "success");
                 refreshAllViews();
             }
@@ -544,6 +563,7 @@ function renderParticipantsView() {
             if (confirm(`Sei sicuro di voler eliminare ${p.name}? Le transazioni associate verranno ricalcolate o eliminate.`)) {
                 deleteParticipant(p.id);
                 saveTripToStorage();
+                syncCurrentTrip();
                 showToast(`Partecipante "${p.name}" rimosso`, "info");
                 refreshAllViews();
             }
@@ -987,6 +1007,10 @@ export function bindUIEvents() {
 
     elements.btnCloseTrip.addEventListener('click', () => {
         if (confirm("Sei sicuro di voler chiudere e cancellare la sessione attiva del viaggio? Assicurati di aver esportato i dati se desideri conservarli.")) {
+            stopListening();
+            _syncActive = false;
+            localStorage.removeItem(SYNC_TRIP_KEY);
+            updateSyncIndicator(false);
             resetTrip();
             clearTripStorage();
             showToast("Viaggio chiuso", "info");
@@ -1400,9 +1424,11 @@ export function bindUIEvents() {
             };
             btnShareNative.onclick = () => {
                 if (navigator.share) {
-                    navigator.share({ title: `Cassa Comune: ${state.trip.name}`, text: 'Unisciti al nostro viaggio!', url: link });
+                    navigator.share({ title: `Cassa Comune: ${state.trip.name}`, text: 'Unisciti al nostro viaggio!', url: link }).catch(() => {});
                 } else {
-                    navigator.clipboard.writeText(link).then(() => showToast('Link copiato!', 'success'));
+                    navigator.clipboard.writeText(link)
+                        .then(() => showToast('Link copiato!', 'success'))
+                        .catch(() => { shareLinkInput.select(); document.execCommand('copy'); showToast('Link copiato!', 'success'); });
                 }
             };
             btnSyncUpdate.onclick = async () => {

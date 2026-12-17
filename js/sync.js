@@ -41,6 +41,19 @@ export async function saveTripToFirebase(trip) {
     await set(ref(db, `trips/${trip.id}`), payload);
 }
 
+function normalizeTripData(data) {
+    if (!data || typeof data !== 'object') return data;
+    delete data._updatedAt;
+    data.participants = Array.isArray(data.participants) ? data.participants : [];
+    data.transactions = Array.isArray(data.transactions) ? data.transactions.map(t => {
+        if (t && t.type === 'expense' && !Array.isArray(t.splitIds)) {
+            return { ...t, splitIds: [] };
+        }
+        return t;
+    }) : [];
+    return data;
+}
+
 /**
  * Carica il viaggio da Firebase dato il tripId
  */
@@ -48,9 +61,7 @@ export async function loadTripFromFirebase(tripId) {
     const db = getDb();
     const snapshot = await get(ref(db, `trips/${tripId}`));
     if (!snapshot.exists()) throw new Error('Viaggio non trovato nel cloud. Assicurati che il link sia corretto.');
-    const data = snapshot.val();
-    delete data._updatedAt; // rimuovi campo interno prima di restituire
-    return data;
+    return normalizeTripData(snapshot.val());
 }
 
 /**
@@ -76,9 +87,7 @@ export function listenToTrip(tripId, callback) {
             return;
         }
         if (snapshot.exists()) {
-            const data = snapshot.val();
-            delete data._updatedAt;
-            callback(data);
+            callback(normalizeTripData(snapshot.val()));
         }
     });
 

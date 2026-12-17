@@ -3,7 +3,7 @@
  */
 
 import { loadTripFromStorage } from './storage.js';
-import { bindUIEvents, refreshAllViews } from './ui.js';
+import { bindUIEvents, refreshAllViews, resumeRealtimeSyncIfNeeded } from './ui.js';
 
 document.addEventListener('DOMContentLoaded', () => {
     // 1. Initialize Event Listeners
@@ -11,6 +11,9 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // 2. Load active trip from Local Storage if present
     const hasActiveTrip = loadTripFromStorage();
+    if (hasActiveTrip) {
+        resumeRealtimeSyncIfNeeded();
+    }
     
     // 3. Render the correct screen
     refreshAllViews();
