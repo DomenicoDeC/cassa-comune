@@ -55,26 +55,33 @@
             <header class="app-header glass">
                 <div class="header-left">
                     <span class="trip-icon"><i class="fa-solid fa-earth-americas"></i></span>
-                    <div>
-                        <div style="display: flex; align-items: center; gap: 0.5rem;">
+                    <div class="header-trip-meta">
+                        <div class="header-title-row">
                             <h2 id="trip-title-display">Il Mio Viaggio</h2>
-                            <button id="btn-share-trip" class="btn-icon" title="Condividi Viaggio" style="width: 30px; height: 30px; border-radius: 50%; font-size: 0.8rem; background: rgba(99, 102, 241, 0.1); border-color: rgba(99, 102, 241, 0.2); color: var(--primary);">
-                                <i class="fa-solid fa-share-nodes"></i>
-                            </button>
-                            <span id="sync-dot" title="Non sincronizzato" style="width:10px;height:10px;border-radius:50%;background:#6b7280;display:inline-block;transition:background 0.3s;flex-shrink:0;"></span>
+                            <span id="sync-status" class="sync-badge sync-offline" role="status" aria-live="polite" title="Non sincronizzato" aria-label="Stato sincronizzazione: Non sincronizzato">
+                                <span id="sync-dot" class="sync-dot" title="Non sincronizzato"></span>
+                                <span id="sync-label">Non sincronizzato</span>
+                            </span>
                         </div>
                         <span id="trip-dates-display" class="sub-text">In corso</span>
                     </div>
                 </div>
                 <div class="header-right">
-                    <button id="btn-trip-settings" class="btn-icon" title="Impostazioni Viaggio">
+                    <button id="btn-share-trip" class="btn-icon btn-header-action btn-header-share" title="Condividi Viaggio" aria-label="Condividi Viaggio">
+                        <i class="fa-solid fa-share-nodes"></i>
+                        <span class="btn-header-label">Condividi</span>
+                    </button>
+                    <button id="btn-trip-settings" class="btn-icon btn-header-action" title="Impostazioni Viaggio" aria-label="Impostazioni Viaggio">
                         <i class="fa-solid fa-cog"></i>
+                        <span class="btn-header-label">Impostazioni</span>
                     </button>
-                    <button id="btn-export" class="btn-icon" title="Esporta Dati (Condividi)">
+                    <button id="btn-export" class="btn-icon btn-header-action" title="Esporta Dati (JSON)" aria-label="Esporta Dati">
                         <i class="fa-solid fa-download"></i>
+                        <span class="btn-header-label">Esporta</span>
                     </button>
-                    <button id="btn-close-trip" class="btn-icon text-danger" title="Chiudi Viaggio">
+                    <button id="btn-close-trip" class="btn-icon btn-header-action text-danger" title="Chiudi Viaggio" aria-label="Chiudi Viaggio">
                         <i class="fa-solid fa-sign-out-alt"></i>
+                        <span class="btn-header-label">Chiudi</span>
                     </button>
                 </div>
             </header>
@@ -104,7 +111,7 @@
                         <div class="stat-card glass">
                             <div class="stat-icon icon-purple"><i class="fa-solid fa-users"></i></div>
                             <div class="stat-info">
-                                <span class="stat-label">Partecipanti</span>
+                                <span id="stat-participants-label" class="stat-label">Partecipanti</span>
                                 <h3 id="stat-participants-count">0</h3>
                                 <span id="stat-avg-spent" class="sub-text">Media: 0,00 € / persona</span>
                             </div>
@@ -274,7 +281,7 @@
             <div class="modal-card glass animate-slide-up">
                 <div class="modal-header">
                     <h3 id="modal-trip-title">Nuovo Viaggio</h3>
-                    <button class="btn-close-modal"><i class="fa-solid fa-times"></i></button>
+                    <button class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
                 </div>
                 <form id="form-trip">
                     <input type="hidden" id="trip-id">
@@ -310,7 +317,7 @@
             <div class="modal-card glass animate-slide-up">
                 <div class="modal-header">
                     <h3>Aggiungi Partecipante</h3>
-                    <button class="btn-close-modal"><i class="fa-solid fa-times"></i></button>
+                    <button class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
                 </div>
                 <form id="form-participant">
                     <div class="form-group">
@@ -330,7 +337,7 @@
             <div class="modal-card glass animate-slide-up modal-large">
                 <div class="modal-header">
                     <h3 id="modal-expense-title">Aggiungi Spesa</h3>
-                    <button class="btn-close-modal"><i class="fa-solid fa-times"></i></button>
+                    <button class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
                 </div>
 
                 <!-- OCR Receipt Scanner Section -->
@@ -441,7 +448,7 @@
             <div class="modal-card glass animate-slide-up">
                 <div class="modal-header">
                     <h3 id="modal-income-title">Aggiungi Versamento in Cassa</h3>
-                    <button class="btn-close-modal"><i class="fa-solid fa-times"></i></button>
+                    <button class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
                 </div>
                 <form id="form-income">
                     <input type="hidden" id="income-id">
@@ -477,7 +484,7 @@
             <div class="modal-card glass animate-slide-up">
                 <div class="modal-header">
                     <h3>Condividi Viaggio</h3>
-                    <button class="btn-close-modal"><i class="fa-solid fa-times"></i></button>
+                    <button class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
                 </div>
                 <div id="share-status" class="share-status">
                     <span class="spinner"></span> Caricamento dati in corso...
@@ -491,7 +498,7 @@
                         <span style="font-size:0.85rem; color:var(--color-text-secondary); font-weight:500;">Link di Invito</span>
                         <div class="share-link-box">
                             <input type="text" id="share-link-input" readonly>
-                            <button class="btn-icon" id="btn-copy-link" title="Copia link">
+                            <button class="btn-icon" id="btn-copy-link" title="Copia link" aria-label="Copia link">
                                 <i class="fa-solid fa-copy"></i>
                             </button>
                         </div>
@@ -521,7 +528,7 @@
             <div class="modal-card glass animate-slide-up">
                 <div class="modal-header">
                     <h3>Importa Viaggio</h3>
-                    <button class="btn-close-modal"><i class="fa-solid fa-times"></i></button>
+                    <button class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
                 </div>
                 <form id="form-import">
                     <p class="sub-text text-center mb-3">
@@ -549,7 +556,7 @@
             <div class="modal-card glass animate-slide-up">
                 <div class="modal-header">
                     <h3>Chi sei?</h3>
-                    <button type="button" class="btn-close-modal" id="btn-cancel-identity-x"><i class="fa-solid fa-times"></i></button>
+                    <button type="button" class="btn-close-modal" id="btn-cancel-identity-x" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
                 </div>
                 <div class="identity-warning">
                     <i class="fa-solid fa-triangle-exclamation"></i>
@@ -571,7 +578,7 @@
                             <span>Oppure inserisci un nuovo partecipante</span>
                         </label>
                         <input type="text" id="identity-new-name" maxlength="80" placeholder="Es. Sara, Marco, Domenico...">
-                        <span class="sub-text" style="font-size:0.78rem;">Verrà aggiunto anche all'elenco dei partecipanti del viaggio.</span>
+                        <span class="sub-text" style="font-size:0.82rem;">Verrà aggiunto anche all'elenco dei partecipanti del viaggio.</span>
                     </div>
                     <div class="modal-actions">
                         <button type="button" class="btn btn-secondary" id="btn-cancel-identity">Annulla</button>

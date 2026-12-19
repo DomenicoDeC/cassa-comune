@@ -108,14 +108,14 @@
         }
 
         .trip-stat .lbl {
-            font-size: 0.72rem;
-            color: #64748b;
+            font-size: 0.8rem;
+            color: #94a3b8;
         }
 
         .loading-state {
             text-align: center;
             padding: 1rem 0;
-            color: #64748b;
+            color: #cbd5e1;
             font-size: 0.9rem;
         }
 
@@ -175,16 +175,16 @@
 
         .divider {
             text-align: center;
-            color: #475569;
-            font-size: 0.8rem;
+            color: #94a3b8;
+            font-size: 0.85rem;
             margin: 0.25rem 0;
         }
 
         .footer {
             margin-top: 2rem;
             text-align: center;
-            font-size: 0.75rem;
-            color: #334155;
+            font-size: 0.8rem;
+            color: #94a3b8;
         }
 
         .error-state {
@@ -217,11 +217,11 @@
             <div class="trip-stats">
                 <div class="trip-stat">
                     <div class="val" id="trip-participants">—</div>
-                    <div class="lbl">Partecipanti</div>
+                    <div class="lbl" id="trip-participants-label">Partecipanti</div>
                 </div>
                 <div class="trip-stat">
                     <div class="val" id="trip-expenses">—</div>
-                    <div class="lbl">Spese</div>
+                    <div class="lbl" id="trip-expenses-label">Spese</div>
                 </div>
                 <div class="trip-stat">
                     <div class="val" id="trip-currency">—</div>
@@ -243,7 +243,7 @@
             </a>
             <div class="divider">oppure</div>
             <!-- Download APK -->
-            <a href="https://github.com/DomenicoDeC/cassa-comune/releases/download/v1.0.2/CassaComune.apk"
+            <a href="https://github.com/DomenicoDeC/cassa-comune/releases/download/v1.0.3/CassaComune.apk"
                class="btn btn-secondary" download>
                 <i class="fa-brands fa-android"></i> Scarica l'app Android
             </a>
@@ -254,7 +254,7 @@
             <a href="https://domenicodec.github.io/cassa-comune/" class="btn btn-primary">
                 <i class="fa-solid fa-globe"></i> Apri Cassa Comune
             </a>
-            <a href="https://github.com/DomenicoDeC/cassa-comune/releases/download/v1.0.2/CassaComune.apk"
+            <a href="https://github.com/DomenicoDeC/cassa-comune/releases/download/v1.0.3/CassaComune.apk"
                class="btn btn-secondary" download>
                 <i class="fa-brands fa-android"></i> Scarica l'app Android
             </a>
@@ -303,9 +303,13 @@
                     return;
                 }
                 const trip = snapshot.val();
+                const participantsCount = (trip.participants || []).length;
+                const expensesCount = (trip.transactions || []).filter(t => t.type === 'expense').length;
                 document.getElementById('trip-name-display').textContent = trip.name || 'Viaggio';
-                document.getElementById('trip-participants').textContent = (trip.participants || []).length;
-                document.getElementById('trip-expenses').textContent = (trip.transactions || []).filter(t => t.type === 'expense').length;
+                document.getElementById('trip-participants').textContent = participantsCount;
+                document.getElementById('trip-participants-label').textContent = participantsCount === 1 ? 'Partecipante' : 'Partecipanti';
+                document.getElementById('trip-expenses').textContent = expensesCount;
+                document.getElementById('trip-expenses-label').textContent = expensesCount === 1 ? 'Spesa' : 'Spese';
                 document.getElementById('trip-currency').textContent = trip.currency || '—';
                 tripInfoEl.style.display = 'block';
                 actionsEl.style.display = 'flex';

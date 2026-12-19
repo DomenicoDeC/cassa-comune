@@ -9,10 +9,10 @@
     --glass-border: rgba(255, 255, 255, 0.08);
     --glass-border-focus: rgba(99, 102, 241, 0.4);
     
-    /* Solid colors for UI */
-    --color-text-primary: #f3f4f6;
-    --color-text-secondary: #9ca3af;
-    --color-text-muted: #6b7280;
+    /* Solid colors for UI (improved contrast on dark theme) */
+    --color-text-primary: #f8fafc;
+    --color-text-secondary: #cbd5e1;
+    --color-text-muted: #9aa5b4;
     
     /* Accents & Categories */
     --primary: #6366f1;
@@ -92,8 +92,9 @@ body {
 }
 
 .sub-text {
-    font-size: 0.85rem;
+    font-size: 0.9rem;
     color: var(--color-text-secondary);
+    line-height: 1.4;
 }
 
 .text-danger { color: var(--danger) !important; }
@@ -194,6 +195,58 @@ body {
     display: flex;
     align-items: center;
     gap: 1rem;
+    min-width: 0;
+}
+
+.header-trip-meta {
+    min-width: 0;
+}
+
+.header-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.65rem;
+}
+
+.sync-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.22rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.sync-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ef4444;
+    display: inline-block;
+    flex-shrink: 0;
+    transition: background var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.sync-badge.sync-offline {
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.38);
+    color: #fca5a5;
+}
+
+.sync-badge.sync-online {
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    color: #6ee7b7;
+}
+
+.sync-badge.sync-online .sync-dot {
+    background: #10b981;
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
 }
 
 .trip-icon {
@@ -206,16 +259,48 @@ body {
     justify-content: center;
     color: #fff;
     box-shadow: 0 4px 15px rgba(99, 102, 241, 0.4);
+    flex-shrink: 0;
 }
 
 #trip-title-display {
-    font-size: 1.3rem;
+    font-size: 1.35rem;
     font-weight: 700;
+    word-break: break-word;
 }
 
 .header-right {
     display: flex;
-    gap: 0.5rem;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+}
+
+.btn-header-action {
+    width: auto;
+    height: auto;
+    min-width: 56px;
+    padding: 0.42rem 0.65rem;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.95rem;
+}
+
+.btn-header-label {
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+}
+
+.btn-header-share {
+    background: rgba(99, 102, 241, 0.14);
+    border-color: rgba(99, 102, 241, 0.35);
+    color: #c7d2fe;
+}
+
+.btn-header-share:hover {
+    background: rgba(99, 102, 241, 0.26);
 }
 
 /* ================= MAIN CONTENT & SECTIONS ================= */
@@ -566,7 +651,7 @@ body {
 }
 
 .transaction-meta {
-    font-size: 0.8rem;
+    font-size: 0.85rem;
     color: var(--color-text-secondary);
 }
 
@@ -693,7 +778,7 @@ body {
 }
 
 .detail-label {
-    font-size: 0.75rem;
+    font-size: 0.82rem;
     color: var(--color-text-secondary);
 }
 
@@ -834,7 +919,7 @@ body {
 }
 
 .nav-item span {
-    font-size: 0.75rem;
+    font-size: 0.78rem;
     font-weight: 500;
 }
 
@@ -1211,6 +1296,20 @@ body {
         margin-top: 1rem;
         margin-bottom: 1rem;
         padding: 1rem;
+        flex-wrap: wrap;
+        gap: 0.85rem;
+    }
+
+    .header-right {
+        width: 100%;
+        justify-content: space-between;
+        gap: 0.4rem;
+    }
+
+    .btn-header-action {
+        flex: 1;
+        min-width: 0;
+        padding: 0.45rem 0.35rem;
     }
     
     .stats-grid {
@@ -1236,10 +1335,40 @@ body {
     }
 }
 
-@media (min-width: 769px) {
-    /* If we want a sidebar layout on large screens, we can set body container styles, 
-       but keeping bottom nav centered is also a very modern mobile-first web app choice. 
-       Let's keep it centered and elegant. */
+@media (min-width: 1200px) {
+    .app-container {
+        max-width: 1400px;
+        padding: 0 2rem;
+    }
+
+    .content-section.active {
+        gap: 1.75rem;
+    }
+
+    .stats-grid,
+    .dashboard-grid,
+    .settlement-grid {
+        gap: 1.75rem;
+    }
+
+    .card {
+        padding: 1.75rem;
+    }
+
+    .scrollable-card {
+        max-height: calc(100vh - 300px);
+    }
+
+    .bottom-nav {
+        max-width: 720px;
+    }
+}
+
+@media (min-width: 1600px) {
+    .app-container {
+        max-width: 1520px;
+        padding: 0 2.5rem;
+    }
 }
 
 /* ================= OCR RECEIPT SCANNER STYLES ================= */
@@ -1290,7 +1419,7 @@ body {
 }
 
 .ocr-subtitle {
-    font-size: 0.75rem;
+    font-size: 0.82rem;
     color: var(--color-text-secondary);
     display: block;
     margin-top: 0.15rem;
@@ -1377,7 +1506,7 @@ body {
     gap: 0.4rem;
     padding: 0.35rem 0.75rem;
     border-radius: 999px;
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     font-weight: 600;
     color: var(--color-text-secondary);
     background: rgba(255, 255, 255, 0.05);
@@ -1393,12 +1522,47 @@ body {
 
 .activity-item {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 0.9rem;
     padding: 0.9rem 1rem;
     border-radius: var(--border-radius-sm);
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px solid rgba(255, 255, 255, 0.04);
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    transition: background var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.activity-item-clickable {
+    cursor: pointer;
+}
+
+.activity-item-clickable:hover,
+.activity-item-clickable:focus-visible {
+    background: rgba(99, 102, 241, 0.1);
+    border-color: rgba(99, 102, 241, 0.38);
+    transform: translateX(3px);
+    outline: none;
+}
+
+.activity-item-clickable:active {
+    transform: scale(0.99);
+}
+
+.activity-item-missing {
+    cursor: default;
+}
+
+.activity-chevron {
+    margin-left: auto;
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+    flex-shrink: 0;
+    transition: color var(--transition-fast), transform var(--transition-fast);
+}
+
+.activity-item-clickable:hover .activity-chevron,
+.activity-item-clickable:focus-visible .activity-chevron {
+    color: #c7d2fe;
+    transform: translateX(2px);
 }
 
 .activity-icon {
@@ -1441,6 +1605,7 @@ body {
     flex-direction: column;
     gap: 0.2rem;
     min-width: 0;
+    flex: 1;
 }
 
 .activity-text {
@@ -1451,7 +1616,7 @@ body {
 }
 
 .activity-time {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     color: var(--color-text-secondary);
 }
 

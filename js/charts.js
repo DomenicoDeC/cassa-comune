@@ -29,7 +29,7 @@ export function renderCategoryChart(canvasId, categoryData) {
     if (total === 0) {
         // Draw "No data" state inside the canvas context
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = '#6b7280';
+        ctx.fillStyle = '#9aa5b4';
         ctx.font = '14px Outfit';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';

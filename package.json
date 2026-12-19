@@ -1,6 +1,6 @@
 {
   "name": "cassa-comune-viaggi",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Applicazione per dividere e gestire le spese durante un viaggio",
   "type": "module",
   "scripts": {

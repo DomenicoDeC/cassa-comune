@@ -16,6 +16,10 @@ export const state = {
     }
 };
 
+const LOG_TX_SEPARATOR = '__';
+const SAFE_TX_ID_RE = /^[a-zA-Z0-9_-]{1,42}$/;
+const LOG_TX_ID_EXTRACT_RE = /^log_[a-f0-9]{16,32}__([a-zA-Z0-9_-]{1,42})$/;
+
 function generateSecureId(prefix) {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
         return `${prefix}_${crypto.randomUUID()}`;
@@ -27,6 +31,120 @@ function generateSecureId(prefix) {
         return `${prefix}_${hex}`;
     }
     throw new Error('Generatore casuale crittografico non disponibile in questo browser.');
+}
+
+function generateCompactRandomHex() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID().replace(/-/g, '').toLowerCase();
+    }
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    }
+    throw new Error('Generatore casuale crittografico non disponibile in questo browser.');
+}
+
+function generateLogId(targetId = null) {
+    if (typeof targetId === 'string' && SAFE_TX_ID_RE.test(targetId)) {
+        const candidate = `log_${generateCompactRandomHex()}${LOG_TX_SEPARATOR}${targetId}`;
+        if (candidate.length <= 80) {
+            return candidate;
+        }
+    }
+    return generateSecureId('log');
+}
+
+function normalizeWhitespace(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+export function extractTransactionIdFromLogId(logId) {
+    if (typeof logId !== 'string') return null;
+    const match = logId.match(LOG_TX_ID_EXTRACT_RE);
+    return match ? match[1] : null;
+}
+
+export function resolveTransactionForLogEntry(entry, transactions = [], participants = [], formatCurrencyFn = null) {
+    if (!entry || typeof entry !== 'object') return null;
+    const txList = Array.isArray(transactions) ? transactions : [];
+    const action = entry.action;
+
+    const isExpenseAction = action === 'expense_add' || action === 'expense_edit';
+    const isIncomeAction = action === 'income_add' || action === 'income_edit';
+    if (!isExpenseAction && !isIncomeAction) return null;
+
+    const expectedType = isExpenseAction ? 'expense' : 'income';
+
+    // 1. Exact ID link embedded in log entry ID (no new Firebase field required)
+    const embeddedId = extractTransactionIdFromLogId(entry.id);
+    if (embeddedId) {
+        return txList.find(t => t && t.id === embeddedId && t.type === expectedType) || null;
+    }
+
+    // 2. Fallback for legacy v1.0.2 log entries without embedded transaction ID
+    if (typeof entry.summary !== 'string' || typeof formatCurrencyFn !== 'function') {
+        return null;
+    }
+    const summaryNorm = normalizeWhitespace(entry.summary);
+
+    if (isExpenseAction) {
+        const prefix = action === 'expense_add' ? 'ha aggiunto ' : 'ha modificato ';
+        if (!summaryNorm.startsWith(prefix)) return null;
+        const rest = summaryNorm.slice(prefix.length);
+        const candidates = txList.filter(t => t && t.type === 'expense');
+
+        // Pass A: exact description + formatted amount match
+        const exactMatches = candidates.filter(t => {
+            const desc = normalizeWhitespace(t.description);
+            const amt = normalizeWhitespace(formatCurrencyFn(t.amount));
+            return rest === `${desc} ${amt}`;
+        });
+        if (exactMatches.length > 0) return exactMatches[0];
+
+        // Pass B: unique description match (e.g., expense amount edited later)
+        const descMatches = candidates.filter(t => {
+            const desc = normalizeWhitespace(t.description);
+            return desc.length > 0 && rest.startsWith(`${desc} `);
+        });
+        if (descMatches.length === 1) return descMatches[0];
+
+        // Prefer longest exact description only if unique at that max length
+        if (descMatches.length > 1) {
+            const maxLen = Math.max(...descMatches.map(t => normalizeWhitespace(t.description).length));
+            const longest = descMatches.filter(t => normalizeWhitespace(t.description).length === maxLen);
+            if (longest.length === 1) return longest[0];
+        }
+        return null;
+    }
+
+    // income_add / income_edit
+    const prefix = action === 'income_add' ? 'ha registrato versamento ' : 'ha modificato versamento ';
+    if (!summaryNorm.startsWith(prefix)) return null;
+    const rest = summaryNorm.slice(prefix.length);
+    const partList = Array.isArray(participants) ? participants : [];
+    const getPayerName = (payerId) => {
+        const found = partList.find(p => p && p.id === payerId);
+        return found ? normalizeWhitespace(found.name) : 'Sconosciuto';
+    };
+    const candidates = txList.filter(t => t && t.type === 'income');
+
+    // Pass A: exact formatted amount + payer name
+    const exactMatches = candidates.filter(t => {
+        const amt = normalizeWhitespace(formatCurrencyFn(t.amount));
+        const payerName = getPayerName(t.payerId);
+        return rest === `${amt} (${payerName})`;
+    });
+    if (exactMatches.length > 0) return exactMatches[0];
+
+    // Pass B: unique payer match (e.g., contribution amount edited later)
+    const payerMatches = candidates.filter(t => {
+        const payerName = getPayerName(t.payerId);
+        return rest.endsWith(` (${payerName})`);
+    });
+    if (payerMatches.length === 1) return payerMatches[0];
+
+    return null;
 }
 
 // --- TRIP ACTIONS ---
@@ -101,13 +219,13 @@ export function normalizeLogEntries(rawLog) {
         .slice(0, MAX_LOG_ENTRIES);
 }
 
-export function addLogEntry(action, actor, summary) {
+export function addLogEntry(action, actor, summary, targetId = null) {
     const cleanActor = (actor || '').trim().slice(0, 80);
     const cleanSummary = (summary || '').trim().slice(0, 240);
     if (!cleanActor || !cleanSummary) return null;
 
     const entry = {
-        id: generateSecureId('log'),
+        id: generateLogId(targetId),
         action,
         actor: cleanActor,
         summary: cleanSummary,

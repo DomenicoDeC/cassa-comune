@@ -15,6 +15,7 @@ import {
     addLogEntry,
     mergeLogEntries,
     normalizeLogEntries,
+    resolveTransactionForLogEntry,
     getPotStats, 
     getTotalSpent, 
     getParticipantBalances, 
@@ -132,9 +133,13 @@ function ensureActorIdentity() {
     });
 }
 
-function recordActivity(action, summary, actor) {
+function recordActivity(action, summary, actor, targetId = null) {
     if (!actor || !actor.name) return null;
-    return addLogEntry(action, actor.name, summary);
+    return addLogEntry(action, actor.name, summary, targetId);
+}
+
+function formatCountLabel(count, singular, plural) {
+    return `${count} ${count === 1 ? singular : plural}`;
 }
 
 function getParticipantNameById(id) {
@@ -192,10 +197,24 @@ export async function syncCurrentTrip(newLogEntries = []) {
 
 /** Aggiorna il badge di sincronizzazione nell'header */
 function updateSyncIndicator(online) {
+    const status = document.getElementById('sync-status');
     const dot = document.getElementById('sync-dot');
-    if (!dot) return;
-    dot.style.background = online ? '#10b981' : '#ef4444';
-    dot.title = online ? 'Sincronizzato' : 'Non sincronizzato';
+    const label = document.getElementById('sync-label');
+    const text = online ? 'Sincronizzato' : 'Non sincronizzato';
+
+    if (status) {
+        status.classList.toggle('sync-online', Boolean(online));
+        status.classList.toggle('sync-offline', !online);
+        status.title = text;
+        status.setAttribute('aria-label', `Stato sincronizzazione: ${text}`);
+    }
+    if (dot) {
+        dot.style.background = online ? '#10b981' : '#ef4444';
+        dot.title = text;
+    }
+    if (label) {
+        label.textContent = text;
+    }
 }
 
 /** Avvia il listener in tempo reale per un viaggio Firebase */
@@ -364,6 +383,7 @@ const elements = {
     statPotBalance: document.getElementById('stat-pot-balance'),
     statPotTotalContrib: document.getElementById('stat-pot-total-contrib'),
     statParticipantsCount: document.getElementById('stat-participants-count'),
+    statParticipantsLabel: document.getElementById('stat-participants-label'),
     statAvgSpent: document.getElementById('stat-avg-spent'),
     miniTransactionsList: document.getElementById('mini-transactions-list'),
     btnViewAllTransactions: document.getElementById('btn-view-all-transactions'),
@@ -440,7 +460,8 @@ export function refreshAllViews() {
         // Header titles
         elements.tripTitleDisplay.textContent = state.trip.name;
         const budgetText = state.trip.budget ? ` | Budget: ${formatCurrency(state.trip.budget)}` : '';
-        elements.tripDatesDisplay.textContent = `${state.trip.participants.length} Partecipanti${budgetText}`;
+        const participantsLabel = formatCountLabel(state.trip.participants.length, 'Partecipante', 'Partecipanti');
+        elements.tripDatesDisplay.textContent = `${participantsLabel}${budgetText}`;
 
         // Refresh currently active tab
         const activeNav = document.querySelector('.bottom-nav .nav-item.active');
@@ -481,6 +502,9 @@ function renderDashboardView() {
     elements.statPotBalance.textContent = formatCurrency(pot.balance);
     elements.statPotTotalContrib.textContent = `Tot. Contributi: ${formatCurrency(pot.totalContributions)}`;
     elements.statParticipantsCount.textContent = count;
+    if (elements.statParticipantsLabel) {
+        elements.statParticipantsLabel.textContent = count === 1 ? 'Partecipante' : 'Partecipanti';
+    }
     elements.statAvgSpent.textContent = `Quota Media: ${formatCurrency(avg)} / persona`;
 
     // Render visual categories chart
@@ -546,10 +570,12 @@ function createTransactionDOMRow(tx, isMini = false) {
     let splitSubText = '';
     if (tx.type === 'expense') {
         const splitCount = tx.splitIds ? tx.splitIds.length : 0;
-        if (splitCount === state.trip.participants.length) {
+        if (splitCount === 1) {
+            splitSubText = ' • 1 persona';
+        } else if (splitCount === state.trip.participants.length) {
             splitSubText = ' • Diviso equamente';
         } else {
-            splitSubText = ` • Diviso tra ${splitCount} persone`;
+            splitSubText = ` • Diviso tra ${formatCountLabel(splitCount, 'persona', 'persone')}`;
         }
     }
 
@@ -557,7 +583,7 @@ function createTransactionDOMRow(tx, isMini = false) {
     let amountText = formatCurrency(tx.amount);
     let origCurrencyDetails = '';
     if (tx.type === 'expense' && tx.originalCurrency && tx.originalCurrency !== state.trip.currency) {
-        origCurrencyDetails = `<span class="sub-text d-block" style="font-size: 0.75rem; font-weight: normal; margin-top: 0.15rem;">(${tx.originalAmount.toFixed(2)} ${tx.originalCurrency})</span>`;
+        origCurrencyDetails = `<span class="sub-text d-block" style="font-size: 0.82rem; font-weight: normal; margin-top: 0.15rem;">(${tx.originalAmount.toFixed(2)} ${tx.originalCurrency})</span>`;
     }
 
     row.innerHTML = `
@@ -602,7 +628,7 @@ function createTransactionDOMRow(tx, isMini = false) {
                     ? `ha eliminato versamento ${amountLabel}`
                     : `ha eliminato ${tx.description} ${amountLabel}`;
                 deleteTransaction(tx.id);
-                const entry = recordActivity(action, summary, identity.actor);
+                const entry = recordActivity(action, summary, identity.actor, tx.id);
                 if (entry) logs.push(entry);
                 saveTripToStorage();
                 syncCurrentTrip(logs);
@@ -908,8 +934,58 @@ function renderActivityView() {
     entries.forEach(entry => {
         const meta = iconMap[entry.action] || { cls: 'activity-icon-meta', icon: 'fa-circle-info' };
 
+        const isExpenseAction = entry.action === 'expense_add' || entry.action === 'expense_edit';
+        const isIncomeAction = entry.action === 'income_add' || entry.action === 'income_edit';
+        const isDeleteTxAction = entry.action === 'expense_delete' || entry.action === 'income_delete';
+        const isParticipantAction = entry.action === 'participant_add' || entry.action === 'participant_rename' || entry.action === 'participant_delete';
+        const isTripEditAction = entry.action === 'trip_edit';
+
+        const linkedTx = (isExpenseAction || isIncomeAction)
+            ? resolveTransactionForLogEntry(entry, state.trip.transactions, state.trip.participants, formatCurrency)
+            : null;
+
+        let clickHandler = null;
+        let ariaLabel = null;
+        let isNavigable = false;
+
+        if (linkedTx) {
+            isNavigable = true;
+            ariaLabel = linkedTx.type === 'income' ? 'Apri versamento collegato' : 'Apri spesa collegata';
+            clickHandler = () => setupEditTransactionModal(linkedTx.id);
+        } else if (isExpenseAction || entry.action === 'expense_delete') {
+            clickHandler = () => showToast('Spesa non più presente', 'info');
+        } else if (isIncomeAction || entry.action === 'income_delete') {
+            clickHandler = () => showToast('Versamento non più presente', 'info');
+        } else if (isParticipantAction) {
+            isNavigable = true;
+            ariaLabel = 'Vai alla sezione Persone';
+            clickHandler = () => switchTab('view-participants');
+        } else if (isTripEditAction) {
+            isNavigable = true;
+            ariaLabel = 'Apri impostazioni viaggio';
+            clickHandler = () => openTripSettingsModal();
+        }
+
         const row = document.createElement('div');
-        row.className = 'activity-item';
+        row.className = isNavigable ? 'activity-item activity-item-clickable' : (isDeleteTxAction || isExpenseAction || isIncomeAction ? 'activity-item activity-item-missing' : 'activity-item');
+
+        if (clickHandler) {
+            row.addEventListener('click', clickHandler);
+        }
+        if (isNavigable) {
+            row.setAttribute('role', 'button');
+            row.setAttribute('tabindex', '0');
+            if (ariaLabel) {
+                row.setAttribute('aria-label', ariaLabel);
+                row.title = ariaLabel;
+            }
+            row.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    clickHandler();
+                }
+            });
+        }
 
         const iconWrap = document.createElement('div');
         iconWrap.className = `activity-icon ${meta.cls}`;
@@ -936,6 +1012,17 @@ function renderActivityView() {
 
         row.appendChild(iconWrap);
         row.appendChild(body);
+
+        if (isNavigable) {
+            const chevron = document.createElement('span');
+            chevron.className = 'activity-chevron';
+            chevron.setAttribute('aria-hidden', 'true');
+            const chevIcon = document.createElement('i');
+            chevIcon.className = 'fa-solid fa-chevron-right';
+            chevron.appendChild(chevIcon);
+            row.appendChild(chevron);
+        }
+
         elements.activityLogList.appendChild(row);
     });
 }
@@ -1070,6 +1157,16 @@ function updateExchangeRatePreview() {
     }
 }
 
+
+function openTripSettingsModal() {
+    if (!state.trip.id) return;
+    elements.tripIdInput.value = state.trip.id;
+    elements.tripNameInput.value = state.trip.name;
+    elements.tripCurrencySelect.value = state.trip.currency;
+    elements.tripBudgetInput.value = state.trip.budget || '';
+    document.getElementById('modal-trip-title').textContent = "Impostazioni Viaggio";
+    openModal(elements.modalTrip);
+}
 
 // --- SETUP MODALS FOR EDIT ---
 function setupEditTransactionModal(txId) {
@@ -1248,14 +1345,7 @@ export function bindUIEvents() {
     });
 
     // --- 2. HEADER ACTIONS ---
-    elements.btnTripSettings.addEventListener('click', () => {
-        elements.tripIdInput.value = state.trip.id;
-        elements.tripNameInput.value = state.trip.name;
-        elements.tripCurrencySelect.value = state.trip.currency;
-        elements.tripBudgetInput.value = state.trip.budget || '';
-        document.getElementById('modal-trip-title').textContent = "Impostazioni Viaggio";
-        openModal(elements.modalTrip);
-    });
+    elements.btnTripSettings.addEventListener('click', openTripSettingsModal);
 
     elements.btnExport.addEventListener('click', () => {
         exportTripAsJSON();
@@ -1598,13 +1688,13 @@ export function bindUIEvents() {
         if (id) {
             // Edit
             updateTransaction(id, data);
-            const entry = recordActivity('expense_edit', `ha modificato ${desc.trim()} ${amountLabel}`, identity.actor);
+            const entry = recordActivity('expense_edit', `ha modificato ${desc.trim()} ${amountLabel}`, identity.actor, id);
             if (entry) logs.push(entry);
             showToast("Spesa modificata", "success");
         } else {
             // Add
-            addTransaction({ type: 'expense', ...data });
-            const entry = recordActivity('expense_add', `ha aggiunto ${desc.trim()} ${amountLabel}`, identity.actor);
+            const createdTx = addTransaction({ type: 'expense', ...data });
+            const entry = recordActivity('expense_add', `ha aggiunto ${desc.trim()} ${amountLabel}`, identity.actor, createdTx.id);
             if (entry) logs.push(entry);
             showToast("Spesa registrata", "success");
         }
@@ -1648,12 +1738,12 @@ export function bindUIEvents() {
 
         if (id) {
             updateTransaction(id, data);
-            const entry = recordActivity('income_edit', `ha modificato versamento ${amountLabel} (${payerName})`, identity.actor);
+            const entry = recordActivity('income_edit', `ha modificato versamento ${amountLabel} (${payerName})`, identity.actor, id);
             if (entry) logs.push(entry);
             showToast("Versamento modificato", "success");
         } else {
-            addTransaction({ type: 'income', ...data });
-            const entry = recordActivity('income_add', `ha registrato versamento ${amountLabel} (${payerName})`, identity.actor);
+            const createdTx = addTransaction({ type: 'income', ...data });
+            const entry = recordActivity('income_add', `ha registrato versamento ${amountLabel} (${payerName})`, identity.actor, createdTx.id);
             if (entry) logs.push(entry);
             showToast("Versamento registrato", "success");
         }
