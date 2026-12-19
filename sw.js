@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cassa-comune-v4';
+const CACHE_NAME = 'cassa-comune-v5';
 const ASSETS = [
   '/cassa-comune/',
   '/cassa-comune/index.html',
@@ -9,6 +9,7 @@ const ASSETS = [
   '/cassa-comune/js/storage.js',
   '/cassa-comune/js/sync.js',
   '/cassa-comune/js/charts.js',
+  '/cassa-comune/js/changelog.js',
 ];
 
 // Install: cache all static assets

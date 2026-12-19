@@ -40,10 +40,18 @@
                 </div>
                 <div class="welcome-actions">
                     <button id="btn-new-trip" class="btn btn-primary btn-large">
-                        <i class="fa-solid fa-plus"></i> Nuovo Viaggio
+                        <i class="fa-solid fa-plus"></i> Nuova lista
+                    </button>
+                    <button id="btn-welcome-lists" class="btn btn-secondary btn-large" style="display:none;">
+                        <i class="fa-solid fa-layer-group"></i> Le mie liste
                     </button>
                     <button id="btn-import-trip" class="btn btn-secondary btn-large">
-                        <i class="fa-solid fa-file-import"></i> Importa Viaggio
+                        <i class="fa-solid fa-file-import"></i> Importa lista (JSON)
+                    </button>
+                </div>
+                <div class="welcome-footer">
+                    <button type="button" id="btn-welcome-changelog" class="btn-link welcome-version-link">
+                        <i class="fa-solid fa-bullhorn"></i> <span id="welcome-version-label">Versione</span> • Registro aggiornamenti
                     </button>
                 </div>
             </div>
@@ -53,11 +61,12 @@
         <div id="main-screen" class="view-screen">
             <!-- Header -->
             <header class="app-header glass">
-                <div class="header-left">
+                <div class="header-left header-trip-switcher" id="btn-header-lists-trigger" role="button" tabindex="0" title="Apri Le mie liste" aria-label="Cambia lista attiva o crea nuova lista">
                     <span class="trip-icon"><i class="fa-solid fa-earth-americas"></i></span>
                     <div class="header-trip-meta">
                         <div class="header-title-row">
-                            <h2 id="trip-title-display">Il Mio Viaggio</h2>
+                            <h2 id="trip-title-display">La Mia Lista</h2>
+                            <span class="header-active-badge">Attiva</span>
                             <span id="sync-status" class="sync-badge sync-offline" role="status" aria-live="polite" title="Non sincronizzato" aria-label="Stato sincronizzazione: Non sincronizzato">
                                 <span id="sync-dot" class="sync-dot" title="Non sincronizzato"></span>
                                 <span id="sync-label">Non sincronizzato</span>
@@ -67,11 +76,15 @@
                     </div>
                 </div>
                 <div class="header-right">
-                    <button id="btn-share-trip" class="btn-icon btn-header-action btn-header-share" title="Condividi Viaggio" aria-label="Condividi Viaggio">
+                    <button id="btn-open-lists" class="btn-icon btn-header-action btn-header-lists" title="Le mie liste" aria-label="Le mie liste">
+                        <i class="fa-solid fa-layer-group"></i>
+                        <span class="btn-header-label">Liste</span>
+                    </button>
+                    <button id="btn-share-trip" class="btn-icon btn-header-action btn-header-share" title="Condividi Lista" aria-label="Condividi Lista">
                         <i class="fa-solid fa-share-nodes"></i>
                         <span class="btn-header-label">Condividi</span>
                     </button>
-                    <button id="btn-trip-settings" class="btn-icon btn-header-action" title="Impostazioni Viaggio" aria-label="Impostazioni Viaggio">
+                    <button id="btn-trip-settings" class="btn-icon btn-header-action" title="Impostazioni Lista" aria-label="Impostazioni Lista">
                         <i class="fa-solid fa-cog"></i>
                         <span class="btn-header-label">Impostazioni</span>
                     </button>
@@ -79,9 +92,9 @@
                         <i class="fa-solid fa-download"></i>
                         <span class="btn-header-label">Esporta</span>
                     </button>
-                    <button id="btn-close-trip" class="btn-icon btn-header-action text-danger" title="Chiudi Viaggio" aria-label="Chiudi Viaggio">
-                        <i class="fa-solid fa-sign-out-alt"></i>
-                        <span class="btn-header-label">Chiudi</span>
+                    <button id="btn-open-changelog" class="btn-icon btn-header-action" title="Novità e Registro aggiornamenti" aria-label="Novità e Registro aggiornamenti">
+                        <i class="fa-solid fa-bullhorn"></i>
+                        <span class="btn-header-label">Novità</span>
                     </button>
                 </div>
             </header>
@@ -280,18 +293,18 @@
         <div id="modal-trip" class="modal-overlay">
             <div class="modal-card glass animate-slide-up">
                 <div class="modal-header">
-                    <h3 id="modal-trip-title">Nuovo Viaggio</h3>
+                    <h3 id="modal-trip-title">Nuova lista</h3>
                     <button class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
                 </div>
                 <form id="form-trip">
                     <input type="hidden" id="trip-id">
                     <div class="form-group">
-                        <label for="trip-name">Nome del Viaggio</label>
-                        <input type="text" id="trip-name" required maxlength="120" placeholder="Es. Road Trip Spagna, Capodanno a Parigi...">
+                        <label for="trip-name">Nome della lista</label>
+                        <input type="text" id="trip-name" required maxlength="120" placeholder="Es. Weekend a Roma, Spese casa, Road Trip Spagna...">
                     </div>
                     <div class="form-row">
                         <div class="form-group col">
-                            <label for="trip-currency">Valuta Base del Viaggio</label>
+                            <label for="trip-currency">Valuta Base</label>
                             <select id="trip-currency">
                                 <option value="EUR">Euro (€)</option>
                                 <option value="USD">Dollaro Americano ($)</option>
@@ -303,6 +316,12 @@
                             <label for="trip-budget">Budget Previsto (Opzionale)</label>
                             <input type="number" id="trip-budget" min="0" placeholder="Es. 1000">
                         </div>
+                    </div>
+                    <div id="trip-settings-meta" class="settings-version-row" style="display:none;">
+                        <span class="sub-text" id="settings-version-label">Versione app</span>
+                        <button type="button" id="btn-settings-changelog" class="btn-link">
+                            <i class="fa-solid fa-bullhorn"></i> Registro aggiornamenti
+                        </button>
                     </div>
                     <div class="modal-actions">
                         <button type="button" class="btn btn-secondary btn-close-modal">Annulla</button>
@@ -585,6 +604,57 @@
                         <button type="submit" class="btn btn-primary">Conferma scelta definitiva</button>
                     </div>
                 </form>
+            </div>
+        </div>
+
+        <!-- Modal 8: Le mie liste (Multi-cassa) -->
+        <div id="modal-lists" class="modal-overlay">
+            <div class="modal-card glass animate-slide-up modal-large">
+                <div class="modal-header">
+                    <div>
+                        <h3>Le mie liste</h3>
+                        <p class="sub-text">Passa da una lista all'altra o creane una nuova condivisibile.</p>
+                    </div>
+                    <button type="button" class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
+                </div>
+                <div class="lists-toolbar">
+                    <button type="button" id="btn-lists-new" class="btn btn-primary">
+                        <i class="fa-solid fa-plus"></i> Nuova lista
+                    </button>
+                    <button type="button" id="btn-lists-import" class="btn btn-secondary">
+                        <i class="fa-solid fa-file-import"></i> Importa JSON
+                    </button>
+                </div>
+                <div id="lists-container" class="saved-lists-grid">
+                    <!-- Populated dynamically -->
+                </div>
+                <p class="sub-text lists-footnote">
+                    <i class="fa-solid fa-circle-info text-info"></i>
+                    «Rimuovi da questo dispositivo» elimina la lista solo dal tuo elenco locale senza cancellare i dati online degli altri partecipanti.
+                </p>
+            </div>
+        </div>
+
+        <!-- Modal 9: Registro aggiornamenti (Changelog) -->
+        <div id="modal-changelog" class="modal-overlay">
+            <div class="modal-card glass animate-slide-up">
+                <div class="modal-header">
+                    <div>
+                        <h3>Registro aggiornamenti</h3>
+                        <p class="sub-text">Novità e miglioramenti di Cassa Comune</p>
+                    </div>
+                    <button type="button" class="btn-close-modal" title="Chiudi" aria-label="Chiudi finestra"><i class="fa-solid fa-times"></i></button>
+                </div>
+                <div class="changelog-current-banner">
+                    <span class="changelog-current-label">Versione corrente</span>
+                    <span id="changelog-current-version" class="changelog-version-pill">v1.0.4</span>
+                </div>
+                <div id="changelog-list" class="changelog-list">
+                    <!-- Populated dynamically from js/changelog.js -->
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-secondary btn-close-modal">Chiudi</button>
+                </div>
             </div>
         </div>
 

@@ -24,6 +24,11 @@ const LANDING_URL = 'https://domenicodec.github.io/cassa-comune/landing.html';
 let _app = null;
 let _db = null;
 let _unsubscribe = null;
+const _remoteUpdatedAt = new Map();
+
+export function getRemoteUpdatedAt(tripId) {
+    return _remoteUpdatedAt.has(tripId) ? _remoteUpdatedAt.get(tripId) : null;
+}
 
 function getDb() {
     if (!_db) {
@@ -91,6 +96,8 @@ export async function saveTripToFirebase(trip) {
     const db = getDb();
     const updates = buildTripCoreUpdates(trip);
     await update(ref(db, `trips/${trip.id}`), updates);
+    _remoteUpdatedAt.set(trip.id, updates._updatedAt);
+    return updates._updatedAt;
 }
 
 /**
@@ -125,6 +132,9 @@ export async function pushMissingLogEntries(tripId, localLog) {
 
 function normalizeTripData(data) {
     if (!data || typeof data !== 'object') return data;
+    if (typeof data.id === 'string' && typeof data._updatedAt === 'number' && Number.isFinite(data._updatedAt)) {
+        _remoteUpdatedAt.set(data.id, data._updatedAt);
+    }
     delete data._updatedAt;
     data.budget = (data.budget !== undefined && data.budget !== null) ? Number(data.budget) : null;
     data.participants = Array.isArray(data.participants) ? data.participants : [];

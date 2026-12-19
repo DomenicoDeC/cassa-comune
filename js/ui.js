@@ -6,7 +6,6 @@ import {
     state, 
     initTrip, 
     updateTripSettings, 
-    resetTrip,
     addParticipant, 
     deleteParticipant,
     addTransaction, 
@@ -24,9 +23,22 @@ import {
     getTransaction
 } from './state.js';
 
-import { saveTripToStorage, clearTripStorage, exportTripAsJSON, importTripFromJSON } from './storage.js';
+import { 
+    saveTripToStorage, 
+    exportTripAsJSON, 
+    importTripFromJSON,
+    getAllTripsList,
+    getTripEntry,
+    upsertTripInRegistry,
+    isTripCloudLinked,
+    setTripSyncStatus,
+    switchActiveTrip,
+    renameTripInRegistry,
+    removeTripFromDevice
+} from './storage.js';
 import { renderCategoryChart } from './charts.js';
-import { saveTripToFirebase, pushLogEntryToFirebase, pushMissingLogEntries, loadTripFromFirebase, listenToTrip, stopListening, getInviteLink, generateQRCodeUrl, getTripIdFromUrl } from './sync.js';
+import { saveTripToFirebase, pushLogEntryToFirebase, pushMissingLogEntries, loadTripFromFirebase, listenToTrip, stopListening, getInviteLink, generateQRCodeUrl, getTripIdFromUrl, getRemoteUpdatedAt } from './sync.js';
+import { APP_VERSION, CHANGELOG } from './changelog.js';
 
 // --- SYNC STATE ---
 const SYNC_TRIP_KEY = 'cassa_comune_sync_trip';
@@ -34,7 +46,7 @@ const ACTOR_KEY_PREFIX = 'cassa_comune_actor_';
 let _syncActive = false;   // il viaggio corrente è connesso a Firebase
 let _pushInProgress = false; // stiamo mandando dati → ignora il listener
 let _pendingPush = false;
-let _pendingLogQueue = [];
+let _pendingLogQueue = []; // array of { tripId, entry }
 
 // --- DECLARED ACTOR IDENTITY (IRREVERSIBLE PER TRIP ON THIS DEVICE) ---
 function getActorStorageKey(tripId = state.trip.id) {
@@ -162,13 +174,14 @@ function formatActivityTimestamp(ts) {
 
 /** Invia i dati del viaggio attuale a Firebase (se sincronizzato) */
 export async function syncCurrentTrip(newLogEntries = []) {
-    if (!_syncActive || !state.trip.id) return;
+    const activeTripId = state.trip.id;
+    if (!_syncActive || !activeTripId) return;
     if (Array.isArray(newLogEntries)) {
         newLogEntries.forEach(entry => {
-            if (entry && entry.id) _pendingLogQueue.push(entry);
+            if (entry && entry.id) _pendingLogQueue.push({ tripId: activeTripId, entry });
         });
     } else if (newLogEntries && newLogEntries.id) {
-        _pendingLogQueue.push(newLogEntries);
+        _pendingLogQueue.push({ tripId: activeTripId, entry: newLogEntries });
     }
 
     if (_pushInProgress) {
@@ -179,16 +192,24 @@ export async function syncCurrentTrip(newLogEntries = []) {
     try {
         do {
             _pendingPush = false;
-            await saveTripToFirebase(state.trip);
+            const currentId = state.trip.id;
+            if (!_syncActive || !currentId) break;
+            const savedAt = await saveTripToFirebase(state.trip);
             while (_pendingLogQueue.length > 0) {
-                const entry = _pendingLogQueue[0];
-                await pushLogEntryToFirebase(state.trip.id, entry);
+                const item = _pendingLogQueue[0];
+                await pushLogEntryToFirebase(item.tripId, item.entry);
                 _pendingLogQueue.shift();
             }
-            updateSyncIndicator(true);
+            setTripSyncStatus(currentId, true, { cloudLinked: true, updatedAt: savedAt || Date.now() });
+            if (state.trip.id === currentId) {
+                updateSyncIndicator(true);
+            }
         } while (_pendingPush || _pendingLogQueue.length > 0);
     } catch(e) {
         console.warn('Sync Firebase fallita:', e);
+        if (state.trip.id) {
+            setTripSyncStatus(state.trip.id, false);
+        }
         updateSyncIndicator(false);
     } finally {
         _pushInProgress = false;
@@ -221,9 +242,11 @@ function updateSyncIndicator(online) {
 function startRealtimeSync(tripId) {
     _syncActive = true;
     localStorage.setItem(SYNC_TRIP_KEY, tripId);
+    setTripSyncStatus(tripId, true, { cloudLinked: true });
     updateSyncIndicator(true);
     listenToTrip(tripId, (remoteTrip) => {
         if (_pushInProgress) return; // stiamo inviando noi → ignora
+        if (state.trip.id !== remoteTrip.id) return; // callback obsoleto di un'altra lista
         // Applica dati remoti preservando eventuali eventi locali non ancora propagati
         _pushInProgress = true; // blocca l'invio durante l'applicazione
         state.trip.id = remoteTrip.id;
@@ -233,20 +256,29 @@ function startRealtimeSync(tripId) {
         state.trip.participants = Array.isArray(remoteTrip.participants) ? remoteTrip.participants : [];
         state.trip.transactions = Array.isArray(remoteTrip.transactions) ? remoteTrip.transactions : [];
         state.trip.log = mergeLogEntries(state.trip.log, remoteTrip.log);
-        saveTripToStorage();
+        const remoteTs = getRemoteUpdatedAt(remoteTrip.id) || Date.now();
+        saveTripToStorage({ synced: true, cloudLinked: true, updatedAt: remoteTs });
         _pushInProgress = false;
         refreshAllViews();
+        if (elements.modalLists && elements.modalLists.classList.contains('active')) {
+            renderListsModal();
+        }
         showToast('🔄 Aggiornamento ricevuto', 'info');
     }, (error) => {
         console.warn('Listener Firebase errore:', error);
-        updateSyncIndicator(false);
+        if (state.trip.id === tripId) {
+            setTripSyncStatus(tripId, false);
+            updateSyncIndicator(false);
+        }
     });
 }
 
 /** Ripristina il listener in tempo reale al riavvio se il viaggio era condiviso */
 export function resumeRealtimeSyncIfNeeded() {
-    if (!_syncActive && state.trip.id && localStorage.getItem(SYNC_TRIP_KEY) === state.trip.id) {
+    if (!_syncActive && state.trip.id && isTripCloudLinked(state.trip.id)) {
         startRealtimeSync(state.trip.id);
+    } else if (!_syncActive) {
+        updateSyncIndicator(false);
     }
 }
 
@@ -258,14 +290,32 @@ const CURRENCY_SYMBOLS = {
     'CHF': 'CHF'
 };
 
-export function formatCurrency(amount) {
-    const symbol = CURRENCY_SYMBOLS[state.trip.currency] || '€';
-    // Clean, localized format
-    return new Intl.NumberFormat('it-IT', { 
-        style: 'currency', 
-        currency: state.trip.currency,
+function formatCurrencyForCode(amount, currencyCode = 'EUR') {
+    const safeCode = CURRENCY_SYMBOLS[currencyCode] ? currencyCode : 'EUR';
+    return new Intl.NumberFormat('it-IT', {
+        style: 'currency',
+        currency: safeCode,
         currencyDisplay: 'symbol'
-    }).format(amount);
+    }).format(Number(amount) || 0);
+}
+
+export function formatCurrency(amount) {
+    return formatCurrencyForCode(amount, state.trip.currency);
+}
+
+function formatListUpdatedAt(ts) {
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) return null;
+    try {
+        return new Intl.DateTimeFormat('it-IT', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit'
+        }).format(new Date(ts));
+    } catch {
+        return new Date(ts).toLocaleString('it-IT');
+    }
 }
 
 // --- TOAST NOTIFICATIONS ---
@@ -299,14 +349,19 @@ const elements = {
     
     // Welcome Buttons
     btnNewTrip: document.getElementById('btn-new-trip'),
+    btnWelcomeLists: document.getElementById('btn-welcome-lists'),
     btnImportTrip: document.getElementById('btn-import-trip'),
+    btnWelcomeChangelog: document.getElementById('btn-welcome-changelog'),
+    welcomeVersionLabel: document.getElementById('welcome-version-label'),
     
     // Header Info
+    btnHeaderListsTrigger: document.getElementById('btn-header-lists-trigger'),
     tripTitleDisplay: document.getElementById('trip-title-display'),
     tripDatesDisplay: document.getElementById('trip-dates-display'),
+    btnOpenLists: document.getElementById('btn-open-lists'),
     btnTripSettings: document.getElementById('btn-trip-settings'),
     btnExport: document.getElementById('btn-export'),
-    btnCloseTrip: document.getElementById('btn-close-trip'),
+    btnOpenChangelog: document.getElementById('btn-open-changelog'),
     btnShareTrip: document.getElementById('btn-share-trip'),
     
     // Nav Items
@@ -321,6 +376,18 @@ const elements = {
     modalImport: document.getElementById('modal-import'),
     modalShare: document.getElementById('modal-share'),
     modalIdentity: document.getElementById('modal-identity'),
+    modalLists: document.getElementById('modal-lists'),
+    modalChangelog: document.getElementById('modal-changelog'),
+
+    // Multi-list & Changelog Elements
+    listsContainer: document.getElementById('lists-container'),
+    btnListsNew: document.getElementById('btn-lists-new'),
+    btnListsImport: document.getElementById('btn-lists-import'),
+    tripSettingsMeta: document.getElementById('trip-settings-meta'),
+    settingsVersionLabel: document.getElementById('settings-version-label'),
+    btnSettingsChangelog: document.getElementById('btn-settings-changelog'),
+    changelogCurrentVersion: document.getElementById('changelog-current-version'),
+    changelogList: document.getElementById('changelog-list'),
     
     // Forms
     formTrip: document.getElementById('form-trip'),
@@ -450,9 +517,23 @@ function refreshActiveView(viewId) {
 }
 
 export function refreshAllViews() {
+    if (elements.welcomeVersionLabel) {
+        elements.welcomeVersionLabel.textContent = `v${APP_VERSION}`;
+    }
+    if (elements.settingsVersionLabel) {
+        elements.settingsVersionLabel.textContent = `Versione app: v${APP_VERSION}`;
+    }
+    if (elements.changelogCurrentVersion) {
+        elements.changelogCurrentVersion.textContent = `v${APP_VERSION}`;
+    }
+
     if (!state.trip.id) {
         elements.welcomeScreen.classList.add('active');
         elements.mainScreen.classList.remove('active');
+        if (elements.btnWelcomeLists) {
+            const hasSavedLists = getAllTripsList().length > 0;
+            elements.btnWelcomeLists.style.display = hasSavedLists ? 'inline-flex' : 'none';
+        }
     } else {
         elements.welcomeScreen.classList.remove('active');
         elements.mainScreen.classList.add('active');
@@ -1158,14 +1239,358 @@ function updateExchangeRatePreview() {
 }
 
 
+function openNewListModal() {
+    elements.formTrip.reset();
+    elements.tripIdInput.value = '';
+    if (elements.tripSettingsMeta) {
+        elements.tripSettingsMeta.style.display = 'none';
+    }
+    document.getElementById('modal-trip-title').textContent = 'Nuova lista';
+    openModal(elements.modalTrip);
+    setTimeout(() => elements.tripNameInput.focus(), 50);
+}
+
 function openTripSettingsModal() {
     if (!state.trip.id) return;
     elements.tripIdInput.value = state.trip.id;
     elements.tripNameInput.value = state.trip.name;
     elements.tripCurrencySelect.value = state.trip.currency;
     elements.tripBudgetInput.value = state.trip.budget || '';
-    document.getElementById('modal-trip-title').textContent = "Impostazioni Viaggio";
+    if (elements.tripSettingsMeta) {
+        elements.tripSettingsMeta.style.display = 'flex';
+    }
+    if (elements.settingsVersionLabel) {
+        elements.settingsVersionLabel.textContent = `Versione app: v${APP_VERSION}`;
+    }
+    document.getElementById('modal-trip-title').textContent = 'Impostazioni lista';
     openModal(elements.modalTrip);
+}
+
+// --- MULTI-LIST MANAGER («Le mie liste») ---
+function renderListsModal() {
+    if (!elements.listsContainer) return;
+    elements.listsContainer.innerHTML = '';
+
+    const lists = getAllTripsList();
+    if (lists.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        const icon = document.createElement('i');
+        icon.className = 'fa-solid fa-layer-group';
+        const text = document.createElement('p');
+        text.textContent = 'Nessuna lista presente su questo dispositivo. Crea una nuova lista per iniziare.';
+        empty.appendChild(icon);
+        empty.appendChild(text);
+        elements.listsContainer.appendChild(empty);
+        return;
+    }
+
+    lists.forEach(item => {
+        const card = document.createElement('div');
+        card.className = `saved-list-card${item.isActive ? ' is-active' : ''}`;
+        card.setAttribute('role', 'button');
+        card.setAttribute('tabindex', '0');
+        card.setAttribute('aria-label', `Apri lista ${item.name}`);
+
+        const main = document.createElement('div');
+        main.className = 'saved-list-main';
+
+        const titleRow = document.createElement('div');
+        titleRow.className = 'saved-list-title-row';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'saved-list-name';
+        nameEl.textContent = item.name;
+        titleRow.appendChild(nameEl);
+
+        if (item.isActive) {
+            const activeBadge = document.createElement('span');
+            activeBadge.className = 'header-active-badge';
+            activeBadge.textContent = 'Attiva';
+            titleRow.appendChild(activeBadge);
+        }
+
+        const isOnlineBadge = item.synced;
+        const syncBadge = document.createElement('span');
+        syncBadge.className = `sync-badge ${isOnlineBadge ? 'sync-online' : 'sync-offline'}`;
+        const syncDot = document.createElement('span');
+        syncDot.className = 'sync-dot';
+        const syncText = document.createElement('span');
+        syncText.textContent = isOnlineBadge ? 'Sincronizzata' : 'Non sincronizzata';
+        syncBadge.appendChild(syncDot);
+        syncBadge.appendChild(syncText);
+        titleRow.appendChild(syncBadge);
+
+        const meta = document.createElement('div');
+        meta.className = 'saved-list-meta';
+
+        const partSpan = document.createElement('span');
+        partSpan.textContent = formatCountLabel(item.participantsCount, 'partecipante', 'partecipanti');
+        meta.appendChild(partSpan);
+
+        const spentSpan = document.createElement('span');
+        spentSpan.appendChild(document.createTextNode('Spese: '));
+        const spentStrong = document.createElement('strong');
+        spentStrong.textContent = formatCurrencyForCode(item.totalSpent, item.currency);
+        spentSpan.appendChild(spentStrong);
+        meta.appendChild(spentSpan);
+
+        const updatedLabel = formatListUpdatedAt(item.updatedAt);
+        if (updatedLabel) {
+            const dateSpan = document.createElement('span');
+            dateSpan.textContent = `Aggiornata: ${updatedLabel}`;
+            meta.appendChild(dateSpan);
+        }
+
+        main.appendChild(titleRow);
+        main.appendChild(meta);
+
+        const actions = document.createElement('div');
+        actions.className = 'saved-list-actions';
+
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'btn-icon btn-sm';
+        renameBtn.title = `Rinomina "${item.name}"`;
+        renameBtn.setAttribute('aria-label', `Rinomina ${item.name}`);
+        const renameIcon = document.createElement('i');
+        renameIcon.className = 'fa-solid fa-pen';
+        renameBtn.appendChild(renameIcon);
+        renameBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handleRenameTrip(item);
+        });
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'btn-icon btn-sm text-danger';
+        removeBtn.title = `Rimuovi "${item.name}" da questo dispositivo`;
+        removeBtn.setAttribute('aria-label', `Rimuovi ${item.name} da questo dispositivo`);
+        const removeIcon = document.createElement('i');
+        removeIcon.className = 'fa-solid fa-trash-can';
+        removeBtn.appendChild(removeIcon);
+        removeBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handleRemoveTrip(item);
+        });
+
+        actions.appendChild(renameBtn);
+        actions.appendChild(removeBtn);
+
+        card.appendChild(main);
+        card.appendChild(actions);
+
+        const onActivate = () => activateTrip(item.id);
+        card.addEventListener('click', onActivate);
+        card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onActivate();
+            }
+        });
+
+        elements.listsContainer.appendChild(card);
+    });
+}
+
+function openListsModal() {
+    renderListsModal();
+    openModal(elements.modalLists);
+}
+
+async function activateTrip(tripId) {
+    if (!tripId) return;
+    if (state.trip.id === tripId) {
+        closeModal(elements.modalLists);
+        return;
+    }
+
+    if (_identityResolver) resolveIdentityPrompt(null);
+    stopListening();
+    _syncActive = false;
+
+    const switched = switchActiveTrip(tripId);
+    if (!switched) {
+        showToast('Lista non trovata su questo dispositivo.', 'error');
+        renderListsModal();
+        return;
+    }
+
+    closeModal(elements.modalLists);
+    switchTab('view-dashboard');
+    refreshAllViews();
+    showToast(`Lista attiva: ${switched.name}`, 'info');
+
+    if (isTripCloudLinked(tripId)) {
+        startRealtimeSync(tripId);
+        // Aggiorna silenziosamente i dati remoti più recenti preservando il log locale
+        try {
+            const remoteTrip = await loadTripFromFirebase(tripId);
+            if (state.trip.id !== tripId) return;
+            _pushInProgress = true;
+            state.trip.name = remoteTrip.name;
+            state.trip.currency = remoteTrip.currency;
+            state.trip.budget = remoteTrip.budget ?? null;
+            state.trip.participants = Array.isArray(remoteTrip.participants) ? remoteTrip.participants : [];
+            state.trip.transactions = Array.isArray(remoteTrip.transactions) ? remoteTrip.transactions : [];
+            state.trip.log = mergeLogEntries(state.trip.log, remoteTrip.log);
+            const remoteTs = getRemoteUpdatedAt(tripId) || Date.now();
+            saveTripToStorage({ synced: true, cloudLinked: true, updatedAt: remoteTs });
+            _pushInProgress = false;
+            refreshAllViews();
+        } catch (e) {
+            _pushInProgress = false;
+            if (state.trip.id === tripId) {
+                setTripSyncStatus(tripId, false);
+                updateSyncIndicator(false);
+            }
+        }
+    } else {
+        updateSyncIndicator(false);
+    }
+}
+
+async function handleRenameTrip(item) {
+    const rawNewName = prompt(`Rinomina la lista "${item.name}":`, item.name);
+    if (rawNewName === null) return;
+    const newName = rawNewName.trim().slice(0, 120);
+    if (!newName || newName === item.name) return;
+
+    if (item.isActive) {
+        const identity = await ensureActorIdentity();
+        if (!identity) return;
+        const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
+        updateTripSettings(newName, state.trip.currency, state.trip.budget);
+        const entry = recordActivity('trip_edit', `ha rinominato la lista in "${state.trip.name}"`, identity.actor);
+        if (entry) logs.push(entry);
+        saveTripToStorage({ updatedAt: Date.now() });
+        await syncCurrentTrip(logs);
+        showToast('Lista rinominata', 'success');
+        refreshAllViews();
+        renderListsModal();
+        return;
+    }
+
+    const updatedTrip = renameTripInRegistry(item.id, newName, Date.now());
+    if (!updatedTrip) return;
+
+    if (item.cloudLinked) {
+        try {
+            const savedAt = await saveTripToFirebase(updatedTrip);
+            const storedActor = getStoredActor(item.id);
+            if (storedActor) {
+                const randSuffix = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+                    ? crypto.randomUUID()
+                    : Date.now().toString(36);
+                const logEntry = {
+                    id: `log_${randSuffix}`.slice(0, 80),
+                    action: 'trip_edit',
+                    actor: storedActor.name,
+                    summary: `ha rinominato la lista in "${updatedTrip.name}"`.slice(0, 240),
+                    timestamp: Date.now()
+                };
+                updatedTrip.log = mergeLogEntries(updatedTrip.log, [logEntry]);
+                upsertTripInRegistry(updatedTrip, { synced: true, cloudLinked: true, updatedAt: savedAt || Date.now() });
+                await pushLogEntryToFirebase(item.id, logEntry);
+            } else {
+                setTripSyncStatus(item.id, true, { cloudLinked: true, updatedAt: savedAt || Date.now() });
+            }
+        } catch (e) {
+            console.warn('Errore rinomina su Firebase:', e);
+            setTripSyncStatus(item.id, false);
+            showToast('Rinominata localmente. Sincronizzazione rimandata.', 'info');
+        }
+    }
+
+    showToast('Lista rinominata', 'success');
+    renderListsModal();
+}
+
+function handleRemoveTrip(item) {
+    const confirmed = confirm(
+        `Rimuovere "${item.name}" da questo dispositivo?\n\n` +
+        'I dati online degli altri partecipanti NON verranno cancellati.'
+    );
+    if (!confirmed) return;
+
+    if (item.isActive) {
+        if (_identityResolver) resolveIdentityPrompt(null);
+        stopListening();
+        _syncActive = false;
+    }
+
+    const result = removeTripFromDevice(item.id);
+    if (!result.removed) return;
+
+    if (result.wasActive) {
+        if (result.nextActiveTripId) {
+            if (isTripCloudLinked(result.nextActiveTripId)) {
+                startRealtimeSync(result.nextActiveTripId);
+            } else {
+                updateSyncIndicator(false);
+            }
+            showToast(`"${item.name}" rimossa da questo dispositivo.`, 'info');
+            refreshAllViews();
+            renderListsModal();
+        } else {
+            updateSyncIndicator(false);
+            closeModal(elements.modalLists);
+            refreshAllViews();
+            showToast('Nessuna lista rimasta: creane una nuova per iniziare.', 'info');
+            openNewListModal();
+        }
+    } else {
+        showToast(`"${item.name}" rimossa da questo dispositivo.`, 'info');
+        refreshAllViews();
+        renderListsModal();
+    }
+}
+
+// --- CHANGELOG («Novità» / «Registro aggiornamenti») ---
+function renderChangelogModal() {
+    if (elements.changelogCurrentVersion) {
+        elements.changelogCurrentVersion.textContent = `v${APP_VERSION}`;
+    }
+    if (!elements.changelogList) return;
+    elements.changelogList.innerHTML = '';
+
+    CHANGELOG.forEach(entry => {
+        const card = document.createElement('div');
+        const isCurrent = entry.version === APP_VERSION;
+        card.className = `changelog-entry${isCurrent ? ' is-current' : ''}`;
+
+        const header = document.createElement('div');
+        header.className = 'changelog-entry-header';
+
+        const versionEl = document.createElement('span');
+        versionEl.className = 'changelog-entry-version';
+        versionEl.textContent = `v${entry.version}${isCurrent ? ' (attuale)' : ''}`;
+        header.appendChild(versionEl);
+
+        if (entry.date) {
+            const dateEl = document.createElement('span');
+            dateEl.className = 'changelog-entry-date';
+            dateEl.textContent = entry.date;
+            header.appendChild(dateEl);
+        }
+
+        const ul = document.createElement('ul');
+        ul.className = 'changelog-entry-items';
+        entry.changes.forEach(changeText => {
+            const li = document.createElement('li');
+            li.textContent = changeText;
+            ul.appendChild(li);
+        });
+
+        card.appendChild(header);
+        card.appendChild(ul);
+        elements.changelogList.appendChild(card);
+    });
+}
+
+function openChangelogModal() {
+    renderChangelogModal();
+    openModal(elements.modalChangelog);
 }
 
 // --- SETUP MODALS FOR EDIT ---
@@ -1330,12 +1755,15 @@ function parseReceiptText(text) {
 export function bindUIEvents() {
     
     // --- 1. WELCOME ACTIONS ---
-    elements.btnNewTrip.addEventListener('click', () => {
-        elements.formTrip.reset();
-        elements.tripIdInput.value = '';
-        document.getElementById('modal-trip-title').textContent = "Nuovo Viaggio";
-        openModal(elements.modalTrip);
-    });
+    elements.btnNewTrip.addEventListener('click', openNewListModal);
+
+    if (elements.btnWelcomeLists) {
+        elements.btnWelcomeLists.addEventListener('click', openListsModal);
+    }
+
+    if (elements.btnWelcomeChangelog) {
+        elements.btnWelcomeChangelog.addEventListener('click', openChangelogModal);
+    }
 
     elements.btnImportTrip.addEventListener('click', () => {
         elements.formImport.reset();
@@ -1345,7 +1773,49 @@ export function bindUIEvents() {
     });
 
     // --- 2. HEADER ACTIONS ---
+    if (elements.btnHeaderListsTrigger) {
+        elements.btnHeaderListsTrigger.addEventListener('click', openListsModal);
+        elements.btnHeaderListsTrigger.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openListsModal();
+            }
+        });
+    }
+
+    if (elements.btnOpenLists) {
+        elements.btnOpenLists.addEventListener('click', openListsModal);
+    }
+
+    if (elements.btnListsNew) {
+        elements.btnListsNew.addEventListener('click', () => {
+            closeModal(elements.modalLists);
+            openNewListModal();
+        });
+    }
+
+    if (elements.btnListsImport) {
+        elements.btnListsImport.addEventListener('click', () => {
+            closeModal(elements.modalLists);
+            elements.formImport.reset();
+            elements.importFilename.textContent = '';
+            elements.btnConfirmImport.disabled = true;
+            openModal(elements.modalImport);
+        });
+    }
+
     elements.btnTripSettings.addEventListener('click', openTripSettingsModal);
+
+    if (elements.btnSettingsChangelog) {
+        elements.btnSettingsChangelog.addEventListener('click', () => {
+            closeModal(elements.modalTrip);
+            openChangelogModal();
+        });
+    }
+
+    if (elements.btnOpenChangelog) {
+        elements.btnOpenChangelog.addEventListener('click', openChangelogModal);
+    }
 
     elements.btnExport.addEventListener('click', () => {
         exportTripAsJSON();
@@ -1353,21 +1823,6 @@ export function bindUIEvents() {
     });
 
     // btn-share-trip is handled in section 11 (Cloud Share Logic)
-
-    elements.btnCloseTrip.addEventListener('click', () => {
-        if (confirm("Sei sicuro di voler chiudere e cancellare la sessione attiva del viaggio? Assicurati di aver esportato i dati se desideri conservarli.")) {
-            stopListening();
-            _syncActive = false;
-            _pendingLogQueue = [];
-            if (_identityResolver) resolveIdentityPrompt(null);
-            localStorage.removeItem(SYNC_TRIP_KEY);
-            updateSyncIndicator(false);
-            resetTrip();
-            clearTripStorage();
-            showToast("Viaggio chiuso", "info");
-            refreshAllViews();
-        }
-    });
 
     // --- 3. BOTTOM NAV ACTIONS ---
     elements.navItems.forEach(item => {
@@ -1553,30 +2008,53 @@ export function bindUIEvents() {
             if (!identity) return;
             const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
             updateTripSettings(name, currency, budget);
-            const entry = recordActivity('trip_edit', `ha modificato le impostazioni del viaggio "${state.trip.name}"`, identity.actor);
+            const entry = recordActivity('trip_edit', `ha modificato le impostazioni della lista "${state.trip.name}"`, identity.actor);
             if (entry) logs.push(entry);
-            saveTripToStorage();
+            saveTripToStorage({ updatedAt: Date.now() });
             syncCurrentTrip(logs);
             closeAllModals();
             showToast("Impostazioni salvate", "success");
             refreshAllViews();
         } else {
-            // Create
-            initTrip(name, currency, budget);
-            saveTripToStorage();
+            // Create new list (preserves previous lists in registry)
+            if (_identityResolver) resolveIdentityPrompt(null);
+            stopListening();
+            _syncActive = false;
+
+            const created = initTrip(name, currency, budget);
+            const newTripId = created.id;
+            saveTripToStorage({ synced: false, cloudLinked: false, updatedAt: Date.now() });
             closeAllModals();
-            showToast("Nuovo viaggio creato!", "success");
+            switchTab('view-dashboard');
             refreshAllViews();
 
+            // Sincronizza subito la nuova lista su Firebase
+            try {
+                const savedAt = await saveTripToFirebase(state.trip);
+                if (state.trip.id === newTripId) {
+                    setTripSyncStatus(newTripId, true, { cloudLinked: true, updatedAt: savedAt || Date.now() });
+                    startRealtimeSync(newTripId);
+                    showToast("Nuova lista creata e sincronizzata!", "success");
+                }
+            } catch (err) {
+                console.warn('Sincronizzazione iniziale nuova lista fallita:', err);
+                if (state.trip.id === newTripId) {
+                    updateSyncIndicator(false);
+                    showToast("Lista creata localmente. Sincronizzazione rimandata: controlla la connessione.", "info");
+                }
+            }
+
             // Chiedi «Chi sei?» subito dopo la creazione per registrare l'evento
-            const identity = await ensureActorIdentity();
-            if (identity) {
-                const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
-                const entry = recordActivity('trip_create', `ha creato il viaggio "${state.trip.name}"`, identity.actor);
-                if (entry) logs.push(entry);
-                saveTripToStorage();
-                syncCurrentTrip(logs);
-                refreshAllViews();
+            if (state.trip.id === newTripId) {
+                const identity = await ensureActorIdentity();
+                if (identity && state.trip.id === newTripId) {
+                    const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
+                    const entry = recordActivity('trip_create', `ha creato la lista "${state.trip.name}"`, identity.actor);
+                    if (entry) logs.push(entry);
+                    saveTripToStorage({ updatedAt: Date.now() });
+                    syncCurrentTrip(logs);
+                    refreshAllViews();
+                }
             }
         }
     });
@@ -1809,10 +2287,22 @@ export function bindUIEvents() {
         if (!importedJSONContent) return;
 
         try {
+            const prevId = state.trip.id;
             const success = importTripFromJSON(importedJSONContent);
             if (success) {
-                showToast("Viaggio importato con successo!", "success");
+                if (prevId && prevId !== state.trip.id) {
+                    if (_identityResolver) resolveIdentityPrompt(null);
+                    stopListening();
+                    _syncActive = false;
+                }
+                if (isTripCloudLinked(state.trip.id)) {
+                    startRealtimeSync(state.trip.id);
+                } else {
+                    updateSyncIndicator(false);
+                }
+                showToast("Lista importata con successo!", "success");
                 closeAllModals();
+                switchTab('view-dashboard');
                 refreshAllViews();
             }
         } catch (error) {
@@ -1863,15 +2353,16 @@ export function bindUIEvents() {
 
         try {
             const wasSynced = _syncActive;
-            await saveTripToFirebase(state.trip);
+            const savedAt = await saveTripToFirebase(state.trip);
             if (!wasSynced) {
                 const existingActor = getStoredActor(state.trip.id);
                 if (existingActor) {
-                    recordActivity('trip_share', 'ha condiviso il viaggio', existingActor);
-                    saveTripToStorage();
+                    recordActivity('trip_share', 'ha condiviso la lista', existingActor);
+                    saveTripToStorage({ synced: true, cloudLinked: true, updatedAt: savedAt || Date.now() });
                 }
             }
             await pushMissingLogEntries(state.trip.id, state.trip.log);
+            setTripSyncStatus(state.trip.id, true, { cloudLinked: true, updatedAt: savedAt || Date.now() });
             startRealtimeSync(state.trip.id);
             refreshAllViews();
             const link = getInviteLink(state.trip.id);
@@ -1933,18 +2424,33 @@ export function bindUIEvents() {
         const tripId = getTripIdFromUrl();
         if (!tripId) return;
 
-        showToast('⬇️ Caricamento viaggio condiviso...', 'info');
+        showToast('⬇️ Caricamento lista condivisa...', 'info');
         try {
             const tripData = await loadTripFromFirebase(tripId);
-            const success = importTripFromJSON(JSON.stringify(tripData));
-            if (success) {
+            const existingEntry = getTripEntry(tripId);
+            if (existingEntry && existingEntry.trip && existingEntry.trip.log) {
+                tripData.log = mergeLogEntries(existingEntry.trip.log, tripData.log);
+            }
+            const remoteTs = getRemoteUpdatedAt(tripId) || Date.now();
+            if (_identityResolver) resolveIdentityPrompt(null);
+            stopListening();
+            _syncActive = false;
+
+            const saved = upsertTripInRegistry(tripData, {
+                synced: true,
+                cloudLinked: true,
+                updatedAt: remoteTs,
+                setActive: true
+            });
+            if (saved) {
                 // Pulisce il parametro dall'URL
                 const url = new URL(window.location.href);
                 url.searchParams.delete('trip');
                 window.history.replaceState({}, '', url);
                 // Avvia il listener in tempo reale
                 startRealtimeSync(tripId);
-                showToast('✅ Viaggio condiviso caricato! Sincronizzazione attiva.', 'success');
+                showToast('✅ Lista condivisa aggiunta! Sincronizzazione attiva.', 'success');
+                switchTab('view-dashboard');
                 refreshAllViews();
             }
         } catch(err) {
