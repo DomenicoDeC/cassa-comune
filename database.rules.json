@@ -1,0 +1,120 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "trips": {
+      ".read": false,
+      ".write": false,
+      "$tripId": {
+        ".read": true,
+        ".validate": "$tripId.matches(/^[a-zA-Z0-9_-]{8,64}$/) && newData.hasChildren(['id', 'name', 'currency']) && newData.child('id').val() === $tripId",
+        "id": {
+          ".write": "newData.exists() && (!data.exists() || data.val() === newData.val())",
+          ".validate": "newData.isString() && newData.val() === $tripId && newData.val().length <= 64"
+        },
+        "name": {
+          ".write": "newData.exists()",
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 120"
+        },
+        "currency": {
+          ".write": "newData.exists()",
+          ".validate": "newData.isString() && newData.val().matches(/^(EUR|USD|GBP|CHF)$/)"
+        },
+        "budget": {
+          ".write": true,
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100000000"
+        },
+        "_updatedAt": {
+          ".write": "newData.exists()",
+          ".validate": "newData.isNumber() && newData.val() > 1577836800000 && newData.val() < 4102444800000"
+        },
+        "participants": {
+          ".write": true,
+          "$index": {
+            ".validate": "$index.matches(/^[0-9]{1,3}$/) && newData.hasChildren(['id', 'name'])",
+            "id": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80"
+            },
+            "name": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "transactions": {
+          ".write": true,
+          "$index": {
+            ".validate": "$index.matches(/^[0-9]{1,3}$/) && newData.hasChildren(['id', 'type', 'description', 'amount', 'date', 'payerId'])",
+            "id": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80"
+            },
+            "type": {
+              ".validate": "newData.isString() && (newData.val() === 'expense' || newData.val() === 'income')"
+            },
+            "description": {
+              ".validate": "newData.isString() && newData.val().length <= 200"
+            },
+            "amount": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000000"
+            },
+            "date": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 32"
+            },
+            "payerId": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80"
+            },
+            "category": {
+              ".validate": "newData.isString() && newData.val().length <= 40"
+            },
+            "splitIds": {
+              "$sIdx": {
+                ".validate": "$sIdx.matches(/^[0-9]{1,3}$/) && newData.isString() && newData.val().length > 0 && newData.val().length <= 80"
+              }
+            },
+            "originalAmount": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000000"
+            },
+            "originalCurrency": {
+              ".validate": "newData.isString() && newData.val().matches(/^(EUR|USD|GBP|CHF)$/)"
+            },
+            "exchangeRate": {
+              ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 100000"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "log": {
+          "$entryId": {
+            ".write": "!data.exists() && newData.exists()",
+            ".validate": "$entryId.matches(/^[a-zA-Z0-9_-]{6,80}$/) && newData.hasChildren(['id', 'action', 'actor', 'summary', 'timestamp']) && newData.child('id').val() === $entryId",
+            "id": {
+              ".validate": "newData.isString() && newData.val() === $entryId && newData.val().length <= 80"
+            },
+            "action": {
+              ".validate": "newData.isString() && newData.val().matches(/^(expense_add|expense_edit|expense_delete|income_add|income_edit|income_delete|participant_add|participant_rename|participant_delete|trip_create|trip_edit|trip_share)$/)"
+            },
+            "actor": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 80"
+            },
+            "summary": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 240"
+            },
+            "timestamp": {
+              ".validate": "newData.isNumber() && newData.val() > 1577836800000 && newData.val() < 4102444800000"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

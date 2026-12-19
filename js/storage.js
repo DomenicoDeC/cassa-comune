@@ -2,7 +2,7 @@
  * Cassa Comune Storage & JSON Import/Export Management
  */
 
-import { state } from './state.js';
+import { state, normalizeLogEntries } from './state.js';
 
 const STORAGE_KEY = 'cassa_comune_active_trip';
 
@@ -26,6 +26,7 @@ export function loadTripFromStorage() {
         if (stored) {
             const parsed = JSON.parse(stored);
             if (validateTripSchema(parsed)) {
+                parsed.log = normalizeLogEntries(parsed.log);
                 state.trip = parsed;
                 return true;
             }
@@ -69,6 +70,7 @@ export function importTripFromJSON(jsonString) {
     try {
         const parsed = JSON.parse(jsonString);
         if (validateTripSchema(parsed)) {
+            parsed.log = normalizeLogEntries(parsed.log);
             state.trip = parsed;
             saveTripToStorage();
             return true;
@@ -106,6 +108,23 @@ function validateTripSchema(obj) {
         
         return true;
     });
-    
-    return validTransactions;
+    if (!validTransactions) return false;
+
+    // Optional activity log (backwards-compatible with older trips without log)
+    if (obj.log !== undefined && obj.log !== null) {
+        const logList = Array.isArray(obj.log) ? obj.log : (typeof obj.log === 'object' ? Object.values(obj.log) : null);
+        if (!logList) return false;
+        const validLog = logList.every(entry =>
+            entry &&
+            typeof entry === 'object' &&
+            typeof entry.id === 'string' &&
+            typeof entry.action === 'string' &&
+            typeof entry.actor === 'string' &&
+            typeof entry.summary === 'string' &&
+            typeof entry.timestamp === 'number'
+        );
+        if (!validLog) return false;
+    }
+
+    return true;
 }

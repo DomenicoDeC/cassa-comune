@@ -12,6 +12,9 @@ import {
     addTransaction, 
     deleteTransaction, 
     updateTransaction,
+    addLogEntry,
+    mergeLogEntries,
+    normalizeLogEntries,
     getPotStats, 
     getTotalSpent, 
     getParticipantBalances, 
@@ -22,17 +25,147 @@ import {
 
 import { saveTripToStorage, clearTripStorage, exportTripAsJSON, importTripFromJSON } from './storage.js';
 import { renderCategoryChart } from './charts.js';
-import { saveTripToFirebase, loadTripFromFirebase, listenToTrip, stopListening, getInviteLink, generateQRCodeUrl, getTripIdFromUrl } from './sync.js';
+import { saveTripToFirebase, pushLogEntryToFirebase, pushMissingLogEntries, loadTripFromFirebase, listenToTrip, stopListening, getInviteLink, generateQRCodeUrl, getTripIdFromUrl } from './sync.js';
 
 // --- SYNC STATE ---
 const SYNC_TRIP_KEY = 'cassa_comune_sync_trip';
+const ACTOR_KEY_PREFIX = 'cassa_comune_actor_';
 let _syncActive = false;   // il viaggio corrente è connesso a Firebase
 let _pushInProgress = false; // stiamo mandando dati → ignora il listener
 let _pendingPush = false;
+let _pendingLogQueue = [];
+
+// --- DECLARED ACTOR IDENTITY (IRREVERSIBLE PER TRIP ON THIS DEVICE) ---
+function getActorStorageKey(tripId = state.trip.id) {
+    return `${ACTOR_KEY_PREFIX}${tripId}`;
+}
+
+function getStoredActor(tripId = state.trip.id) {
+    if (!tripId) return null;
+    try {
+        const raw = localStorage.getItem(getActorStorageKey(tripId));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.name === 'string' && parsed.name.trim().length > 0) {
+            return {
+                participantId: parsed.participantId || null,
+                name: parsed.name.trim()
+            };
+        }
+    } catch (e) {
+        console.warn('Errore lettura identita locale:', e);
+    }
+    return null;
+}
+
+function lockActorIdentity(actor, tripId = state.trip.id) {
+    if (!tripId || getStoredActor(tripId)) return getStoredActor(tripId);
+    const saved = {
+        participantId: actor.participantId || null,
+        name: actor.name.trim().slice(0, 80)
+    };
+    localStorage.setItem(getActorStorageKey(tripId), JSON.stringify(saved));
+    return saved;
+}
+
+let _identityResolver = null;
+
+function resolveIdentityPrompt(result) {
+    const resolver = _identityResolver;
+    _identityResolver = null;
+    closeModal(elements.modalIdentity);
+    if (resolver) resolver(result);
+}
+
+/**
+ * Restituisce l'identita dichiarata su questo dispositivo per il viaggio attivo.
+ * Alla prima azione che genera un evento, chiede «Chi sei?» (scelta definitiva).
+ * Ritorna { actor, createdParticipant, createdLogEntry } oppure null se annullato.
+ */
+function ensureActorIdentity() {
+    if (!state.trip.id) return Promise.resolve(null);
+    const existing = getStoredActor(state.trip.id);
+    if (existing) {
+        return Promise.resolve({ actor: existing, createdParticipant: false, createdLogEntry: null });
+    }
+
+    if (_identityResolver) {
+        resolveIdentityPrompt(null);
+    }
+
+    // Popola l'elenco dei partecipanti esistenti
+    elements.identityParticipantsList.innerHTML = '';
+    const hasParticipants = state.trip.participants.length > 0;
+    elements.identityExistingSection.style.display = hasParticipants ? 'flex' : 'none';
+    elements.identityNewNameInput.value = '';
+
+    if (hasParticipants) {
+        state.trip.participants.forEach((p, idx) => {
+            const label = document.createElement('label');
+            label.className = 'identity-option';
+
+            const radio = document.createElement('input');
+            radio.type = 'radio';
+            radio.name = 'identity-choice';
+            radio.value = p.id;
+            if (idx === 0) radio.checked = true;
+
+            const span = document.createElement('span');
+            span.textContent = p.name;
+
+            label.appendChild(radio);
+            label.appendChild(span);
+            elements.identityParticipantsList.appendChild(label);
+        });
+        elements.identityChoiceNew.checked = false;
+    } else {
+        elements.identityChoiceNew.checked = true;
+    }
+
+    openModal(elements.modalIdentity);
+    if (!hasParticipants) {
+        setTimeout(() => elements.identityNewNameInput.focus(), 50);
+    }
+
+    return new Promise((resolve) => {
+        _identityResolver = resolve;
+    });
+}
+
+function recordActivity(action, summary, actor) {
+    if (!actor || !actor.name) return null;
+    return addLogEntry(action, actor.name, summary);
+}
+
+function getParticipantNameById(id) {
+    const p = state.trip.participants.find(item => item.id === id);
+    return p ? p.name : 'Sconosciuto';
+}
+
+function formatActivityTimestamp(ts) {
+    try {
+        return new Intl.DateTimeFormat('it-IT', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit'
+        }).format(new Date(ts));
+    } catch {
+        return new Date(ts).toLocaleString('it-IT');
+    }
+}
 
 /** Invia i dati del viaggio attuale a Firebase (se sincronizzato) */
-export async function syncCurrentTrip() {
+export async function syncCurrentTrip(newLogEntries = []) {
     if (!_syncActive || !state.trip.id) return;
+    if (Array.isArray(newLogEntries)) {
+        newLogEntries.forEach(entry => {
+            if (entry && entry.id) _pendingLogQueue.push(entry);
+        });
+    } else if (newLogEntries && newLogEntries.id) {
+        _pendingLogQueue.push(newLogEntries);
+    }
+
     if (_pushInProgress) {
         _pendingPush = true;
         return;
@@ -42,8 +175,13 @@ export async function syncCurrentTrip() {
         do {
             _pendingPush = false;
             await saveTripToFirebase(state.trip);
+            while (_pendingLogQueue.length > 0) {
+                const entry = _pendingLogQueue[0];
+                await pushLogEntryToFirebase(state.trip.id, entry);
+                _pendingLogQueue.shift();
+            }
             updateSyncIndicator(true);
-        } while (_pendingPush);
+        } while (_pendingPush || _pendingLogQueue.length > 0);
     } catch(e) {
         console.warn('Sync Firebase fallita:', e);
         updateSyncIndicator(false);
@@ -67,13 +205,22 @@ function startRealtimeSync(tripId) {
     updateSyncIndicator(true);
     listenToTrip(tripId, (remoteTrip) => {
         if (_pushInProgress) return; // stiamo inviando noi → ignora
-        // Applica dati remoti
+        // Applica dati remoti preservando eventuali eventi locali non ancora propagati
         _pushInProgress = true; // blocca l'invio durante l'applicazione
-        Object.assign(state.trip, remoteTrip);
+        state.trip.id = remoteTrip.id;
+        state.trip.name = remoteTrip.name;
+        state.trip.currency = remoteTrip.currency;
+        state.trip.budget = remoteTrip.budget ?? null;
+        state.trip.participants = Array.isArray(remoteTrip.participants) ? remoteTrip.participants : [];
+        state.trip.transactions = Array.isArray(remoteTrip.transactions) ? remoteTrip.transactions : [];
+        state.trip.log = mergeLogEntries(state.trip.log, remoteTrip.log);
         saveTripToStorage();
         _pushInProgress = false;
         refreshAllViews();
         showToast('🔄 Aggiornamento ricevuto', 'info');
+    }, (error) => {
+        console.warn('Listener Firebase errore:', error);
+        updateSyncIndicator(false);
     });
 }
 
@@ -154,6 +301,7 @@ const elements = {
     modalIncome: document.getElementById('modal-income'),
     modalImport: document.getElementById('modal-import'),
     modalShare: document.getElementById('modal-share'),
+    modalIdentity: document.getElementById('modal-identity'),
     
     // Forms
     formTrip: document.getElementById('form-trip'),
@@ -161,6 +309,15 @@ const elements = {
     formExpense: document.getElementById('form-expense'),
     formIncome: document.getElementById('form-income'),
     formImport: document.getElementById('form-import'),
+    formIdentity: document.getElementById('form-identity'),
+
+    // Identity Modal
+    identityExistingSection: document.getElementById('identity-existing-section'),
+    identityParticipantsList: document.getElementById('identity-participants-list'),
+    identityChoiceNew: document.getElementById('identity-choice-new'),
+    identityNewNameInput: document.getElementById('identity-new-name'),
+    btnCancelIdentity: document.getElementById('btn-cancel-identity'),
+    btnCancelIdentityX: document.getElementById('btn-cancel-identity-x'),
     
     // Form Inputs
     tripIdInput: document.getElementById('trip-id'),
@@ -225,7 +382,11 @@ const elements = {
     
     // Settlement View
     balancesList: document.getElementById('balances-list'),
-    transfersList: document.getElementById('transfers-list')
+    transfersList: document.getElementById('transfers-list'),
+
+    // Activity View
+    activityActorBanner: document.getElementById('activity-actor-banner'),
+    activityLogList: document.getElementById('activity-log-list')
 };
 
 // --- VIEW NAVIGATION ---
@@ -263,6 +424,8 @@ function refreshActiveView(viewId) {
         renderParticipantsView();
     } else if (viewId === 'view-settlement') {
         renderSettlementView();
+    } else if (viewId === 'view-activity') {
+        renderActivityView();
     }
 }
 
@@ -428,11 +591,21 @@ function createTransactionDOMRow(tx, isMini = false) {
         });
 
         // Delete button listener
-        row.querySelector('.btn-delete-tx').addEventListener('click', () => {
+        row.querySelector('.btn-delete-tx').addEventListener('click', async () => {
             if (confirm(`Sei sicuro di voler eliminare la transazione "${tx.description}"?`)) {
+                const identity = await ensureActorIdentity();
+                if (!identity) return;
+                const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
+                const amountLabel = formatCurrency(tx.amount);
+                const action = tx.type === 'income' ? 'income_delete' : 'expense_delete';
+                const summary = tx.type === 'income'
+                    ? `ha eliminato versamento ${amountLabel}`
+                    : `ha eliminato ${tx.description} ${amountLabel}`;
                 deleteTransaction(tx.id);
+                const entry = recordActivity(action, summary, identity.actor);
+                if (entry) logs.push(entry);
                 saveTripToStorage();
-                syncCurrentTrip();
+                syncCurrentTrip(logs);
                 showToast("Transazione eliminata", "info");
                 refreshAllViews();
             }
@@ -547,24 +720,36 @@ function renderParticipantsView() {
         `;
 
         // Rename listener
-        card.querySelector('.btn-rename-participant').addEventListener('click', () => {
-            const newName = prompt(`Modifica il nome di "${p.name}":`, p.name);
-            if (newName && newName.trim() !== '') {
-                p.name = newName.trim();
+        card.querySelector('.btn-rename-participant').addEventListener('click', async () => {
+            const oldName = p.name;
+            const newName = prompt(`Modifica il nome di "${oldName}":`, oldName);
+            if (newName && newName.trim() !== '' && newName.trim() !== oldName) {
+                const identity = await ensureActorIdentity();
+                if (!identity) return;
+                const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
+                p.name = newName.trim().slice(0, 80);
+                const entry = recordActivity('participant_rename', `ha rinominato ${oldName} in ${p.name}`, identity.actor);
+                if (entry) logs.push(entry);
                 saveTripToStorage();
-                syncCurrentTrip();
+                syncCurrentTrip(logs);
                 showToast("Partecipante rinominato", "success");
                 refreshAllViews();
             }
         });
 
         // Delete listener
-        card.querySelector('.btn-delete-participant').addEventListener('click', () => {
+        card.querySelector('.btn-delete-participant').addEventListener('click', async () => {
             if (confirm(`Sei sicuro di voler eliminare ${p.name}? Le transazioni associate verranno ricalcolate o eliminate.`)) {
+                const identity = await ensureActorIdentity();
+                if (!identity) return;
+                const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
+                const removedName = p.name;
                 deleteParticipant(p.id);
+                const entry = recordActivity('participant_delete', `ha rimosso ${removedName}`, identity.actor);
+                if (entry) logs.push(entry);
                 saveTripToStorage();
-                syncCurrentTrip();
-                showToast(`Partecipante "${p.name}" rimosso`, "info");
+                syncCurrentTrip(logs);
+                showToast(`Partecipante "${removedName}" rimosso`, "info");
                 refreshAllViews();
             }
         });
@@ -679,6 +864,80 @@ function renderSettlementView() {
             elements.transfersList.appendChild(div);
         });
     }
+}
+
+// 5. ACTIVITY LOG VIEW (READ-ONLY / APPEND-ONLY)
+function renderActivityView() {
+    if (!elements.activityLogList) return;
+
+    const actor = getStoredActor(state.trip.id);
+    if (elements.activityActorBanner) {
+        elements.activityActorBanner.textContent = actor
+            ? `Su questo dispositivo risulti come: ${actor.name} (nome dichiarato, non modificabile)`
+            : 'Ti verrà chiesto chi sei alla prima azione che registra un evento.';
+    }
+
+    elements.activityLogList.innerHTML = '';
+    const entries = normalizeLogEntries(state.trip.log);
+
+    if (entries.length === 0) {
+        elements.activityLogList.innerHTML = `
+            <div class="empty-state">
+                <i class="fa-solid fa-clock-rotate-left"></i>
+                <p>Nessuna attività registrata ancora.</p>
+            </div>
+        `;
+        return;
+    }
+
+    const iconMap = {
+        expense_add: { cls: 'activity-icon-add', icon: 'fa-plus' },
+        expense_edit: { cls: 'activity-icon-edit', icon: 'fa-pen' },
+        expense_delete: { cls: 'activity-icon-delete', icon: 'fa-trash-can' },
+        income_add: { cls: 'activity-icon-add', icon: 'fa-piggy-bank' },
+        income_edit: { cls: 'activity-icon-edit', icon: 'fa-pen' },
+        income_delete: { cls: 'activity-icon-delete', icon: 'fa-trash-can' },
+        participant_add: { cls: 'activity-icon-add', icon: 'fa-user-plus' },
+        participant_rename: { cls: 'activity-icon-edit', icon: 'fa-user-pen' },
+        participant_delete: { cls: 'activity-icon-delete', icon: 'fa-user-xmark' },
+        trip_create: { cls: 'activity-icon-meta', icon: 'fa-plane-departure' },
+        trip_edit: { cls: 'activity-icon-meta', icon: 'fa-sliders' },
+        trip_share: { cls: 'activity-icon-meta', icon: 'fa-share-nodes' }
+    };
+
+    entries.forEach(entry => {
+        const meta = iconMap[entry.action] || { cls: 'activity-icon-meta', icon: 'fa-circle-info' };
+
+        const row = document.createElement('div');
+        row.className = 'activity-item';
+
+        const iconWrap = document.createElement('div');
+        iconWrap.className = `activity-icon ${meta.cls}`;
+        const iconEl = document.createElement('i');
+        iconEl.className = `fa-solid ${meta.icon}`;
+        iconWrap.appendChild(iconEl);
+
+        const body = document.createElement('div');
+        body.className = 'activity-body';
+
+        const textEl = document.createElement('div');
+        textEl.className = 'activity-text';
+        const actorStrong = document.createElement('strong');
+        actorStrong.textContent = entry.actor;
+        textEl.appendChild(actorStrong);
+        textEl.appendChild(document.createTextNode(` ${entry.summary}`));
+
+        const timeEl = document.createElement('div');
+        timeEl.className = 'activity-time';
+        timeEl.textContent = formatActivityTimestamp(entry.timestamp);
+
+        body.appendChild(textEl);
+        body.appendChild(timeEl);
+
+        row.appendChild(iconWrap);
+        row.appendChild(body);
+        elements.activityLogList.appendChild(row);
+    });
 }
 
 // --- POPULATE DROPDOWNS & CHECKBOX SPLITS ---
@@ -1009,6 +1268,8 @@ export function bindUIEvents() {
         if (confirm("Sei sicuro di voler chiudere e cancellare la sessione attiva del viaggio? Assicurati di aver esportato i dati se desideri conservarli.")) {
             stopListening();
             _syncActive = false;
+            _pendingLogQueue = [];
+            if (_identityResolver) resolveIdentityPrompt(null);
             localStorage.removeItem(SYNC_TRIP_KEY);
             updateSyncIndicator(false);
             resetTrip();
@@ -1144,9 +1405,52 @@ export function bindUIEvents() {
     });
 
     // --- 7. MODAL FORM SUBMISSIONS ---
+
+    // Identity Form («Chi sei?» definitivo)
+    elements.identityNewNameInput.addEventListener('focus', () => {
+        elements.identityChoiceNew.checked = true;
+    });
+
+    elements.formIdentity.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const selected = elements.formIdentity.querySelector('input[name="identity-choice"]:checked');
+        if (!selected) {
+            showToast('Seleziona un partecipante o inserisci un nuovo nome.', 'error');
+            return;
+        }
+
+        if (selected.value === '__new__') {
+            const rawName = elements.identityNewNameInput.value.trim().slice(0, 80);
+            if (!rawName) {
+                showToast('Inserisci il tuo nome per continuare.', 'error');
+                elements.identityNewNameInput.focus();
+                return;
+            }
+            if (state.trip.participants.some(p => p.name.toLowerCase() === rawName.toLowerCase())) {
+                showToast('Questo partecipante esiste già: selezionalo dall\'elenco sopra.', 'error');
+                return;
+            }
+            const newParticipant = addParticipant(rawName);
+            const actor = lockActorIdentity({ participantId: newParticipant.id, name: newParticipant.name });
+            const createdLogEntry = recordActivity('participant_add', `ha aggiunto ${newParticipant.name}`, actor);
+            saveTripToStorage();
+            resolveIdentityPrompt({ actor, createdParticipant: true, createdLogEntry });
+        } else {
+            const participant = state.trip.participants.find(p => p.id === selected.value);
+            if (!participant) {
+                showToast('Partecipante non valido.', 'error');
+                return;
+            }
+            const actor = lockActorIdentity({ participantId: participant.id, name: participant.name });
+            resolveIdentityPrompt({ actor, createdParticipant: false, createdLogEntry: null });
+        }
+    });
+
+    elements.btnCancelIdentity.addEventListener('click', () => resolveIdentityPrompt(null));
+    elements.btnCancelIdentityX.addEventListener('click', () => resolveIdentityPrompt(null));
     
     // Trip Form (New / Settings)
-    elements.formTrip.addEventListener('submit', (e) => {
+    elements.formTrip.addEventListener('submit', async (e) => {
         e.preventDefault();
         const id = elements.tripIdInput.value;
         const name = elements.tripNameInput.value;
@@ -1155,40 +1459,75 @@ export function bindUIEvents() {
 
         if (id) {
             // Edit
+            const identity = await ensureActorIdentity();
+            if (!identity) return;
+            const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
             updateTripSettings(name, currency, budget);
+            const entry = recordActivity('trip_edit', `ha modificato le impostazioni del viaggio "${state.trip.name}"`, identity.actor);
+            if (entry) logs.push(entry);
+            saveTripToStorage();
+            syncCurrentTrip(logs);
+            closeAllModals();
             showToast("Impostazioni salvate", "success");
+            refreshAllViews();
         } else {
             // Create
             initTrip(name, currency, budget);
+            saveTripToStorage();
+            closeAllModals();
             showToast("Nuovo viaggio creato!", "success");
-        }
+            refreshAllViews();
 
-        saveTripToStorage();
-        syncCurrentTrip();
-        closeAllModals();
-        refreshAllViews();
+            // Chiedi «Chi sei?» subito dopo la creazione per registrare l'evento
+            const identity = await ensureActorIdentity();
+            if (identity) {
+                const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
+                const entry = recordActivity('trip_create', `ha creato il viaggio "${state.trip.name}"`, identity.actor);
+                if (entry) logs.push(entry);
+                saveTripToStorage();
+                syncCurrentTrip(logs);
+                refreshAllViews();
+            }
+        }
     });
 
     // Participant Form
-    elements.formParticipant.addEventListener('submit', (e) => {
+    elements.formParticipant.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const name = elements.participantNameInput.value;
+        const name = elements.participantNameInput.value.trim().slice(0, 80);
+        if (!name) return;
         
-        if (state.trip.participants.some(p => p.name.toLowerCase() === name.trim().toLowerCase())) {
+        if (state.trip.participants.some(p => p.name.toLowerCase() === name.toLowerCase())) {
             showToast("Un partecipante con questo nome esiste già!", "error");
             return;
         }
 
+        const identity = await ensureActorIdentity();
+        if (!identity) return;
+        const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
+
+        // Se l'utente ha appena creato se stesso con lo stesso nome nel modale «Chi sei?», evita duplicati
+        if (state.trip.participants.some(p => p.name.toLowerCase() === name.toLowerCase())) {
+            saveTripToStorage();
+            syncCurrentTrip(logs);
+            closeAllModals();
+            showToast(`"${name}" è già stato aggiunto`, "info");
+            refreshAllViews();
+            return;
+        }
+
         addParticipant(name);
+        const entry = recordActivity('participant_add', `ha aggiunto ${name}`, identity.actor);
+        if (entry) logs.push(entry);
         saveTripToStorage();
-        syncCurrentTrip();
+        syncCurrentTrip(logs);
         closeAllModals();
         showToast(`Aggiunto ${name}`, "success");
         refreshAllViews();
     });
 
     // Expense Form
-    elements.formExpense.addEventListener('submit', (e) => {
+    elements.formExpense.addEventListener('submit', async (e) => {
         e.preventDefault();
         const id = elements.expenseIdInput.value;
         const desc = elements.expenseDescInput.value;
@@ -1208,6 +1547,10 @@ export function bindUIEvents() {
             showToast("Devi selezionare almeno un partecipante tra cui dividere la spesa!", "error");
             return;
         }
+
+        const identity = await ensureActorIdentity();
+        if (!identity) return;
+        const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
 
         // Multi-currency calculation
         let finalAmountInBase = amountVal;
@@ -1251,18 +1594,23 @@ export function bindUIEvents() {
             exchangeRate: exRate
         };
 
+        const amountLabel = formatCurrency(finalAmountInBase);
         if (id) {
             // Edit
             updateTransaction(id, data);
+            const entry = recordActivity('expense_edit', `ha modificato ${desc.trim()} ${amountLabel}`, identity.actor);
+            if (entry) logs.push(entry);
             showToast("Spesa modificata", "success");
         } else {
             // Add
             addTransaction({ type: 'expense', ...data });
+            const entry = recordActivity('expense_add', `ha aggiunto ${desc.trim()} ${amountLabel}`, identity.actor);
+            if (entry) logs.push(entry);
             showToast("Spesa registrata", "success");
         }
 
         saveTripToStorage();
-        syncCurrentTrip();
+        syncCurrentTrip(logs);
         closeAllModals();
         refreshAllViews();
     });
@@ -1277,12 +1625,16 @@ export function bindUIEvents() {
     });
 
     // Income Form (Contributions)
-    elements.formIncome.addEventListener('submit', (e) => {
+    elements.formIncome.addEventListener('submit', async (e) => {
         e.preventDefault();
         const id = elements.incomeIdInput.value;
         const payer = elements.incomePayerSelect.value;
         const amount = elements.incomeAmountInput.value;
         const date = elements.incomeDateInput.value;
+
+        const identity = await ensureActorIdentity();
+        if (!identity) return;
+        const logs = identity.createdLogEntry ? [identity.createdLogEntry] : [];
 
         const data = {
             description: `Versamento Cassa Comune`,
@@ -1291,16 +1643,23 @@ export function bindUIEvents() {
             payerId: payer
         };
 
+        const amountLabel = formatCurrency(parseFloat(amount) || 0);
+        const payerName = getParticipantNameById(payer);
+
         if (id) {
             updateTransaction(id, data);
+            const entry = recordActivity('income_edit', `ha modificato versamento ${amountLabel} (${payerName})`, identity.actor);
+            if (entry) logs.push(entry);
             showToast("Versamento modificato", "success");
         } else {
             addTransaction({ type: 'income', ...data });
+            const entry = recordActivity('income_add', `ha registrato versamento ${amountLabel} (${payerName})`, identity.actor);
+            if (entry) logs.push(entry);
             showToast("Versamento registrato", "success");
         }
 
         saveTripToStorage();
-        syncCurrentTrip();
+        syncCurrentTrip(logs);
         closeAllModals();
         refreshAllViews();
     });
@@ -1373,6 +1732,7 @@ export function bindUIEvents() {
 
     // --- 10. GLOBAL MODAL CANCEL/CLOSE ---
     document.querySelectorAll('.btn-close-modal').forEach(btn => {
+        if (btn === elements.btnCancelIdentityX) return;
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             closeAllModals();
@@ -1381,7 +1741,13 @@ export function bindUIEvents() {
 
     document.querySelectorAll('.modal-overlay').forEach(modal => {
         modal.addEventListener('click', (e) => {
-            if (e.target === modal) closeModal(modal);
+            if (e.target === modal) {
+                if (modal === elements.modalIdentity) {
+                    resolveIdentityPrompt(null);
+                } else {
+                    closeModal(modal);
+                }
+            }
         });
     });
 
@@ -1406,8 +1772,18 @@ export function bindUIEvents() {
         shareStatus.innerHTML = '<span class="spinner"></span> Caricamento su Firebase...';
 
         try {
+            const wasSynced = _syncActive;
             await saveTripToFirebase(state.trip);
+            if (!wasSynced) {
+                const existingActor = getStoredActor(state.trip.id);
+                if (existingActor) {
+                    recordActivity('trip_share', 'ha condiviso il viaggio', existingActor);
+                    saveTripToStorage();
+                }
+            }
+            await pushMissingLogEntries(state.trip.id, state.trip.log);
             startRealtimeSync(state.trip.id);
+            refreshAllViews();
             const link = getInviteLink(state.trip.id);
 
             shareLinkInput.value = link;
@@ -1436,8 +1812,11 @@ export function bindUIEvents() {
                 btnSyncUpdate.innerHTML = '<span class="spinner"></span> Sincronizzazione...';
                 try {
                     await saveTripToFirebase(state.trip);
+                    await pushMissingLogEntries(state.trip.id, state.trip.log);
+                    updateSyncIndicator(true);
                     showToast('Dati sincronizzati nel cloud!', 'success');
                 } catch(e) {
+                    updateSyncIndicator(false);
                     showToast('Errore sync: ' + e.message, 'error');
                 } finally {
                     btnSyncUpdate.disabled = false;
@@ -1448,7 +1827,12 @@ export function bindUIEvents() {
             shareStatus.style.display = 'none';
             shareContent.style.display = 'block';
         } catch(err) {
-            shareStatus.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-danger"></i> Errore: ${err.message}`;
+            updateSyncIndicator(false);
+            shareStatus.innerHTML = '';
+            const errIcon = document.createElement('i');
+            errIcon.className = 'fa-solid fa-triangle-exclamation text-danger';
+            shareStatus.appendChild(errIcon);
+            shareStatus.appendChild(document.createTextNode(` Errore: ${err.message}`));
         }
     }
 

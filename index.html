@@ -221,6 +221,25 @@
                     </div>
                 </section>
 
+                <!-- View 5: Registro Attività -->
+                <section id="view-activity" class="content-section">
+                    <div class="section-header">
+                        <div>
+                            <h2>Attività</h2>
+                            <p id="activity-actor-banner" class="sub-text"></p>
+                        </div>
+                        <span class="activity-readonly-badge" title="Il registro è in sola aggiunta">
+                            <i class="fa-solid fa-lock"></i> Solo aggiunta
+                        </span>
+                    </div>
+
+                    <div class="card glass scrollable-card">
+                        <div class="activity-log-list" id="activity-log-list">
+                            <!-- Populated by JavaScript -->
+                        </div>
+                    </div>
+                </section>
+
             </main>
 
             <!-- Bottom Navigation Bar -->
@@ -241,6 +260,10 @@
                     <i class="fa-solid fa-hand-holding-dollar"></i>
                     <span>Rimborsi</span>
                 </button>
+                <button class="nav-item" data-target="view-activity">
+                    <i class="fa-solid fa-clock-rotate-left"></i>
+                    <span>Attività</span>
+                </button>
             </nav>
         </div>
 
@@ -257,7 +280,7 @@
                     <input type="hidden" id="trip-id">
                     <div class="form-group">
                         <label for="trip-name">Nome del Viaggio</label>
-                        <input type="text" id="trip-name" required placeholder="Es. Road Trip Spagna, Capodanno a Parigi...">
+                        <input type="text" id="trip-name" required maxlength="120" placeholder="Es. Road Trip Spagna, Capodanno a Parigi...">
                     </div>
                     <div class="form-row">
                         <div class="form-group col">
@@ -292,7 +315,7 @@
                 <form id="form-participant">
                     <div class="form-group">
                         <label for="participant-name">Nome Partecipante</label>
-                        <input type="text" id="participant-name" required placeholder="Es. Sofia, Marco, Alessia...">
+                        <input type="text" id="participant-name" required maxlength="80" placeholder="Es. Sofia, Marco, Alessia...">
                     </div>
                     <div class="modal-actions">
                         <button type="button" class="btn btn-secondary btn-close-modal">Annulla</button>
@@ -336,7 +359,7 @@
                     <div class="form-row">
                         <div class="form-group col-2">
                             <label for="expense-description">Descrizione Spesa</label>
-                            <input type="text" id="expense-description" required placeholder="Es. Cena di pesce, Biglietti museo, Benzina...">
+                            <input type="text" id="expense-description" required maxlength="200" placeholder="Es. Cena di pesce, Biglietti museo, Benzina...">
                         </div>
                         <div class="form-group col">
                             <label for="expense-category">Categoria</label>
@@ -516,6 +539,43 @@
                     <div class="modal-actions">
                         <button type="button" class="btn btn-secondary btn-close-modal">Annulla</button>
                         <button type="submit" class="btn btn-primary" id="btn-confirm-import" disabled>Importa</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Modal 7: Scelta definitiva «Chi sei?» -->
+        <div id="modal-identity" class="modal-overlay">
+            <div class="modal-card glass animate-slide-up">
+                <div class="modal-header">
+                    <h3>Chi sei?</h3>
+                    <button type="button" class="btn-close-modal" id="btn-cancel-identity-x"><i class="fa-solid fa-times"></i></button>
+                </div>
+                <div class="identity-warning">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                    <div>
+                        <strong>Scelta definitiva su questo dispositivo.</strong>
+                        Una volta confermata non potrai più modificarla. Il nome serve solo per il registro attività: è un <strong>nome dichiarato</strong>, non un'identità verificata.
+                    </div>
+                </div>
+                <form id="form-identity">
+                    <div id="identity-existing-section" class="form-group">
+                        <label>Seleziona il tuo nome tra i partecipanti</label>
+                        <div id="identity-participants-list" class="identity-participants-list">
+                            <!-- Populated dynamically -->
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="identity-new-option">
+                            <input type="radio" name="identity-choice" id="identity-choice-new" value="__new__">
+                            <span>Oppure inserisci un nuovo partecipante</span>
+                        </label>
+                        <input type="text" id="identity-new-name" maxlength="80" placeholder="Es. Sara, Marco, Domenico...">
+                        <span class="sub-text" style="font-size:0.78rem;">Verrà aggiunto anche all'elenco dei partecipanti del viaggio.</span>
+                    </div>
+                    <div class="modal-actions">
+                        <button type="button" class="btn btn-secondary" id="btn-cancel-identity">Annulla</button>
+                        <button type="submit" class="btn btn-primary">Conferma scelta definitiva</button>
                     </div>
                 </form>
             </div>

@@ -2,6 +2,8 @@
  * Cassa Comune State Management
  */
 
+export const MAX_LOG_ENTRIES = 500;
+
 export const state = {
     trip: {
         id: null,
@@ -9,26 +11,41 @@ export const state = {
         currency: 'EUR',
         budget: null,
         participants: [],  // Array of { id: string, name: string }
-        transactions: []  // Array of { id: string, type: 'expense'|'income', description: string, amount: number, date: string, payerId: string, category: string, splitIds: string[] }
+        transactions: [],  // Array of { id: string, type: 'expense'|'income', description: string, amount: number, date: string, payerId: string, category: string, splitIds: string[] }
+        log: []            // Array of { id: string, action: string, actor: string, summary: string, timestamp: number }
     }
 };
+
+function generateSecureId(prefix) {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return `${prefix}_${crypto.randomUUID()}`;
+    }
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        return `${prefix}_${hex}`;
+    }
+    throw new Error('Generatore casuale crittografico non disponibile in questo browser.');
+}
 
 // --- TRIP ACTIONS ---
 
 export function initTrip(name, currency, budget = null) {
     state.trip = {
-        id: 'trip_' + Date.now(),
-        name: name,
+        id: generateSecureId('trip'),
+        name: name.trim(),
         currency: currency,
         budget: budget ? parseFloat(budget) : null,
         participants: [],
-        transactions: []
+        transactions: [],
+        log: []
     };
     return state.trip;
 }
 
 export function updateTripSettings(name, currency, budget = null) {
-    state.trip.name = name;
+    state.trip.name = name.trim();
     state.trip.currency = currency;
     state.trip.budget = budget ? parseFloat(budget) : null;
     return state.trip;
@@ -41,8 +58,72 @@ export function resetTrip() {
         currency: 'EUR',
         budget: null,
         participants: [],
-        transactions: []
+        transactions: [],
+        log: []
     };
+}
+
+// --- ACTIVITY LOG ACTIONS ---
+
+export function normalizeLogEntries(rawLog) {
+    let entries = [];
+    if (Array.isArray(rawLog)) {
+        entries = rawLog;
+    } else if (rawLog && typeof rawLog === 'object') {
+        entries = Object.values(rawLog);
+    }
+
+    const byId = new Map();
+    entries.forEach(entry => {
+        if (
+            entry &&
+            typeof entry === 'object' &&
+            typeof entry.id === 'string' &&
+            entry.id.length > 0 &&
+            typeof entry.action === 'string' &&
+            typeof entry.actor === 'string' &&
+            typeof entry.summary === 'string' &&
+            typeof entry.timestamp === 'number' &&
+            Number.isFinite(entry.timestamp)
+        ) {
+            byId.set(entry.id, {
+                id: entry.id,
+                action: entry.action,
+                actor: entry.actor,
+                summary: entry.summary,
+                timestamp: entry.timestamp
+            });
+        }
+    });
+
+    return Array.from(byId.values())
+        .sort((a, b) => b.timestamp - a.timestamp || b.id.localeCompare(a.id))
+        .slice(0, MAX_LOG_ENTRIES);
+}
+
+export function addLogEntry(action, actor, summary) {
+    const cleanActor = (actor || '').trim().slice(0, 80);
+    const cleanSummary = (summary || '').trim().slice(0, 240);
+    if (!cleanActor || !cleanSummary) return null;
+
+    const entry = {
+        id: generateSecureId('log'),
+        action,
+        actor: cleanActor,
+        summary: cleanSummary,
+        timestamp: Date.now()
+    };
+
+    const currentLog = Array.isArray(state.trip.log) ? state.trip.log : [];
+    state.trip.log = normalizeLogEntries([entry, ...currentLog]);
+    return entry;
+}
+
+export function mergeLogEntries(existingLog, incomingLog) {
+    return normalizeLogEntries([
+        ...(Array.isArray(incomingLog) ? incomingLog : Object.values(incomingLog || {})),
+        ...(Array.isArray(existingLog) ? existingLog : Object.values(existingLog || {}))
+    ]);
 }
 
 // --- PARTICIPANT ACTIONS ---

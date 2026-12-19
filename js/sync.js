@@ -4,7 +4,8 @@
  */
 
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
-import { getDatabase, ref, set, onValue, get } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-database.js';
+import { getDatabase, ref, set, update, onValue, get } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-database.js';
+import { normalizeLogEntries } from './state.js';
 
 const firebaseConfig = {
   apiKey: "AIzaSyCWpokbotFLAomlCDnPcIRZ59ZoFWhjzJU",
@@ -33,17 +34,99 @@ function getDb() {
 }
 
 /**
- * Salva il viaggio su Firebase (aggiunge _updatedAt per gestire la freshness)
+ * Prepara i campi principali del viaggio (esclude `log`, che e' in sola aggiunta)
+ */
+function buildTripCoreUpdates(trip) {
+    const participants = Array.isArray(trip.participants)
+        ? trip.participants.map(p => ({
+            id: String(p.id).slice(0, 80),
+            name: String(p.name).trim().slice(0, 80)
+        }))
+        : [];
+
+    const transactions = Array.isArray(trip.transactions)
+        ? trip.transactions.map(t => {
+            const clean = {
+                id: String(t.id).slice(0, 80),
+                type: t.type,
+                description: String(t.description || '').trim().slice(0, 200),
+                amount: Number(t.amount),
+                date: String(t.date || new Date().toISOString().slice(0, 10)).slice(0, 32),
+                payerId: String(t.payerId || '').slice(0, 80)
+            };
+            if (t.category) clean.category = String(t.category).slice(0, 40);
+            if (t.type === 'expense') {
+                clean.splitIds = Array.isArray(t.splitIds) ? t.splitIds.map(id => String(id).slice(0, 80)) : [];
+            }
+            if (t.originalAmount !== null && t.originalAmount !== undefined && Number.isFinite(Number(t.originalAmount))) {
+                clean.originalAmount = Number(t.originalAmount);
+            }
+            if (t.originalCurrency) {
+                clean.originalCurrency = String(t.originalCurrency).slice(0, 10);
+            }
+            if (t.exchangeRate !== null && t.exchangeRate !== undefined && Number.isFinite(Number(t.exchangeRate))) {
+                clean.exchangeRate = Number(t.exchangeRate);
+            }
+            return clean;
+        })
+        : [];
+
+    return {
+        id: String(trip.id).slice(0, 64),
+        name: String(trip.name || '').trim().slice(0, 120),
+        currency: trip.currency,
+        budget: (trip.budget !== null && trip.budget !== undefined && Number.isFinite(Number(trip.budget)))
+            ? Number(trip.budget)
+            : null,
+        participants: participants.length > 0 ? participants : null,
+        transactions: transactions.length > 0 ? transactions : null,
+        _updatedAt: Date.now()
+    };
+}
+
+/**
+ * Salva i dati principali del viaggio su Firebase senza sovrascrivere il nodo `log`
  */
 export async function saveTripToFirebase(trip) {
     const db = getDb();
-    const payload = { ...trip, _updatedAt: Date.now() };
-    await set(ref(db, `trips/${trip.id}`), payload);
+    const updates = buildTripCoreUpdates(trip);
+    await update(ref(db, `trips/${trip.id}`), updates);
+}
+
+/**
+ * Aggiunge un singolo evento in sola aggiunta in `trips/{tripId}/log/{entry.id}`
+ */
+export async function pushLogEntryToFirebase(tripId, entry) {
+    if (!tripId || !entry || !entry.id) return;
+    const db = getDb();
+    await set(ref(db, `trips/${tripId}/log/${entry.id}`), {
+        id: entry.id,
+        action: entry.action,
+        actor: entry.actor,
+        summary: entry.summary,
+        timestamp: entry.timestamp
+    });
+}
+
+/**
+ * Sincronizza solo gli eventi locali mancanti su Firebase (append-only, senza mai sovrascrivere eventi gia' presenti)
+ */
+export async function pushMissingLogEntries(tripId, localLog) {
+    const entries = normalizeLogEntries(localLog);
+    if (!tripId || entries.length === 0) return;
+
+    const db = getDb();
+    const existingSnap = await get(ref(db, `trips/${tripId}/log`));
+    const existingIds = new Set(existingSnap.exists() ? Object.keys(existingSnap.val() || {}) : []);
+
+    const missing = entries.filter(e => !existingIds.has(e.id));
+    await Promise.all(missing.map(entry => pushLogEntryToFirebase(tripId, entry)));
 }
 
 function normalizeTripData(data) {
     if (!data || typeof data !== 'object') return data;
     delete data._updatedAt;
+    data.budget = (data.budget !== undefined && data.budget !== null) ? Number(data.budget) : null;
     data.participants = Array.isArray(data.participants) ? data.participants : [];
     data.transactions = Array.isArray(data.transactions) ? data.transactions.map(t => {
         if (t && t.type === 'expense' && !Array.isArray(t.splitIds)) {
@@ -51,6 +134,7 @@ function normalizeTripData(data) {
         }
         return t;
     }) : [];
+    data.log = normalizeLogEntries(data.log);
     return data;
 }
 
@@ -69,7 +153,7 @@ export async function loadTripFromFirebase(tripId) {
  * Il callback riceve i nuovi dati ogni volta che cambiano.
  * Restituisce la funzione per de-registrare il listener.
  */
-export function listenToTrip(tripId, callback) {
+export function listenToTrip(tripId, callback, onError = null) {
     // Cancella listener precedente se esiste
     if (_unsubscribe) {
         _unsubscribe();
@@ -89,6 +173,8 @@ export function listenToTrip(tripId, callback) {
         if (snapshot.exists()) {
             callback(normalizeTripData(snapshot.val()));
         }
+    }, (error) => {
+        if (onError) onError(error);
     });
 
     _unsubscribe = unsub;
