@@ -1123,13 +1123,9 @@ function populatePayerDropdowns() {
         return;
     }
 
-    // Payer Select Expense:
-    // Can be paid by any participant, or by "Cassa Comune"
-    const potOpt = document.createElement('option');
-    potOpt.value = 'cassa_comune';
-    potOpt.textContent = '🏦 Cassa Comune';
-    elements.expensePayerSelect.appendChild(potOpt);
-
+    // Payer Select Expense: always a participant.
+    // (Legacy expenses paid by "Cassa Comune" keep that value only when edited:
+    // see setupEditTransactionModal, which re-adds the old option for those.)
     state.trip.participants.forEach(p => {
         const opt = document.createElement('option');
         opt.value = p.id;
@@ -1138,6 +1134,15 @@ function populatePayerDropdowns() {
         elements.expensePayerSelect.appendChild(opt.cloneNode(true));
         elements.incomePayerSelect.appendChild(opt.cloneNode(true));
     });
+
+    // Default payer: the declared identity on this device («Chi sei?»),
+    // otherwise the first participant.
+    const actor = getStoredActor(state.trip.id);
+    const defaultPayerId = (actor && state.trip.participants.some(p => p.id === actor.participantId))
+        ? actor.participantId
+        : state.trip.participants[0].id;
+    elements.expensePayerSelect.value = defaultPayerId;
+    elements.incomePayerSelect.value = defaultPayerId;
 }
 
 function populateSplitsList(checkedIds = []) {
@@ -1606,6 +1611,14 @@ function setupEditTransactionModal(txId) {
         elements.expenseDateInput.value = tx.date;
         
         populatePayerDropdowns();
+        if (tx.payerId === 'cassa_comune') {
+            // Legacy expense paid by the pot: keep the old value selectable so
+            // editing other fields does not silently change who paid.
+            const legacyOpt = document.createElement('option');
+            legacyOpt.value = 'cassa_comune';
+            legacyOpt.textContent = '🏦 Cassa Comune (vecchia spesa)';
+            elements.expensePayerSelect.insertBefore(legacyOpt, elements.expensePayerSelect.firstChild);
+        }
         elements.expensePayerSelect.value = tx.payerId;
         
         populateSplitsList(tx.splitIds);
@@ -1853,7 +1866,7 @@ export function bindUIEvents() {
         openModal(elements.modalExpense);
     });
 
-    elements.btnMainAddIncome.addEventListener('click', () => {
+    if (elements.btnMainAddIncome) elements.btnMainAddIncome.addEventListener('click', () => {
         if (state.trip.participants.length === 0) {
             showToast("Aggiungi almeno un partecipante prima di fare un versamento", "error");
             switchTab('view-participants');

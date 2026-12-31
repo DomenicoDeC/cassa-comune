@@ -3,9 +3,17 @@
  * Aggiornare questo unico file ad ogni nuova release.
  */
 
-export const APP_VERSION = '1.0.4';
+export const APP_VERSION = '1.0.5';
 
 export const CHANGELOG = [
+    {
+        version: '1.0.5',
+        date: '31/12/2026',
+        changes: [
+            'Nelle spese il pagatore è sempre un partecipante: tolta l\'opzione «Cassa Comune» che confondeva i calcoli di chi deve soldi a chi. Di default paga chi ha dichiarato «Chi sei?» su questo dispositivo.',
+            'Tolti anche i nuovi versamenti in cassa. Le vecchie spese pagate dalla cassa e i vecchi versamenti restano visibili e continuano a entrare nei calcoli come prima.'
+        ]
+    },
     {
         version: '1.0.4',
         date: '19/12/2026',
