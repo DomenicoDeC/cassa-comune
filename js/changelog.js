@@ -3,9 +3,17 @@
  * Aggiornare questo unico file ad ogni nuova release.
  */
 
-export const APP_VERSION = '1.0.5';
+export const APP_VERSION = '1.0.6';
 
 export const CHANGELOG = [
+    {
+        version: '1.0.6',
+        date: '31/12/2026',
+        changes: [
+            'Torna il pulsante «Entrata Cassa»: puoi versare una somma in anticipo e quel versamento fa da credito disponibile nel regolamento. Se poi devi dare soldi a qualcuno, il credito viene usato prima e dai solo la differenza; il credito che avanza ti viene restituito nel regolamento.',
+            'Nelle spese il pagatore resta sempre un partecipante, come nella 1.0.5.'
+        ]
+    },
     {
         version: '1.0.5',
         date: '31/12/2026',
